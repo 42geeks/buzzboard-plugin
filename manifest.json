@@ -1,0 +1,10 @@
+{
+  "id": "local.buzzboard",
+  "name": "Buzzboard",
+  "apiVersion": 1,
+  "host": {
+    "networkOrigins": [
+      "https://buzz.nothropic.com"
+    ]
+  }
+}
