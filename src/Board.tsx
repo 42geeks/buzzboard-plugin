@@ -38,6 +38,7 @@ export function Board({ data, session, refresh, busyRef, optimisticMove }: {
   const [modal, setModalState] = useState<Modal>({ kind: "none" });
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const [laneNotice, setLaneNotice] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
   const dragging = useRef<{ cardId: string; lane: string } | null>(null);
 
@@ -118,6 +119,12 @@ export function Board({ data, session, refresh, busyRef, optimisticMove }: {
 
   return (
     <main className="board">
+      {laneNotice && (
+        <div className="lane-notice" role="status">
+          <span>{laneNotice}</span>
+          <button className="icon-btn" title="Dismiss" onClick={() => setLaneNotice("")}><XIcon /></button>
+        </div>
+      )}
       {data.lanes.length > 0 && (
         <div className="board-toolbar">
           <div className="search">
@@ -145,7 +152,7 @@ export function Board({ data, session, refresh, busyRef, optimisticMove }: {
         </div>
       )}
       {data.lanes.length === 0 && (
-        <p className="muted center">{session.builderlab ? "No lanes yet." : "No lanes yet — create your first one."}</p>
+        <p className="muted center">No lanes yet. Create a swimlane to start adding cards.</p>
       )}
       {data.lanes.length > 0 && visibleLanes.length === 0 && (
         <p className="muted center">No lanes or cards match “{query}”.</p>
@@ -258,13 +265,10 @@ export function Board({ data, session, refresh, busyRef, optimisticMove }: {
           </div>
         </section>
       ))}
-      {session.builderlab ? (
-        <p className="muted center">Use private key sign-in to create a swimlane or attach a channel.</p>
-      ) : (
-        <button className="new-lane" onClick={() => setModal({ kind: "new-lane" })}>
-          + New swimlane
-        </button>
-      )}
+      <button className={data.lanes.length ? "new-lane" : "first-lane"}
+              onClick={() => setModal({ kind: "new-lane" })}>
+        + New swimlane
+      </button>
 
       {modal.kind === "card" && (
         <CardModal card={modal.card} lane={modal.lane} session={session}
@@ -286,6 +290,7 @@ export function Board({ data, session, refresh, busyRef, optimisticMove }: {
       )}
       {modal.kind === "new-lane" && (
         <NewLaneModal session={session} agents={data.agents}
+                      onCreated={(warning) => { setLaneNotice(warning); setQuery(""); }}
                       close={() => setModal({ kind: "none" })} refresh={refresh} />
       )}
       {modal.kind === "attach-channel" && (

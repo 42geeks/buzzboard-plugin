@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { connectBuilderlab, type Buzz } from "./builderlab";
+import { createLane } from "./board";
 import { KIND_GIT_ISSUE, KIND_REPO_ANNOUNCEMENT } from "./kinds";
 
 const origin = "https://buzz.nothropic.com";
@@ -12,7 +13,13 @@ function setup() {
     status: "signed-in", revision: "one",
     authority: { id: "bb-public", identityOrigin: "https://app.builderlab.xyz", apiBasePath: "/api/goose/" },
   };
-  const community = { origin, viewer };
+  const channelId = "12345678-1234-4789-8901-123456789abc";
+  const session = {
+    channels: { channelIdentity: () => true },
+    channelCreation: { available: true, create: vi.fn(async () => channelId) },
+    channelWrites: { addAgents: vi.fn(async (): Promise<string[]> => []) },
+  };
+  const community = { origin, viewer, status: "ready", session };
   const request = vi.fn(async () => ({
     status: 200, body: JSON.stringify({ identity: { pubkey_hex: viewer } }),
   }));
@@ -46,8 +53,61 @@ function setup() {
   };
   const controller = new AbortController();
   const connect = () => connectBuilderlab(buzz, origin, controller.signal, () => {});
-  return { connect, buzz, account, community, request, signIn, controller, calls, inputs, responses };
+  return { connect, buzz, account, community, request, signIn, controller, calls, inputs, responses, session, channelId };
 }
+
+describe("Builderlab swimlanes", () => {
+  it("uses Buzz to create and staff an open channel, then uses the CLI for Canvas and dispatch", async () => {
+    const test = setup();
+    const relay = await test.connect();
+    const agent = "c".repeat(64);
+    const result = await createLane(relay, "迭代计划", "看板", "https://github.com/acme/widgets",
+      [agent], null, undefined, agent, "bot");
+    expect(result).toBeUndefined();
+    expect(test.session.channelCreation.create).toHaveBeenCalledExactlyOnceWith({
+      name: "迭代计划", description: "看板\n\nGitHub: https://github.com/acme/widgets\nSync agent: " + agent,
+      visibility: "open", labels: ["buzzboard"],
+    });
+    expect(test.session.channelWrites.addAgents).toHaveBeenCalledExactlyOnceWith(
+      test.channelId, [agent], expect.any(Function));
+    expect(test.inputs).toMatchObject([
+      [{ kinds: [40100], "#h": [test.channelId] }],
+      { kind: 40100, content: expect.stringContaining("buzz://plugin?id=local.buzzboard") },
+      { kind: 9, content: expect.stringContaining("buzzboard-" + test.channelId) },
+    ]);
+  });
+
+  it("checks community capabilities, pairing and identity before creating a channel", async () => {
+    const test = setup();
+    const relay = await test.connect();
+    const create = () => createLane(relay, "Lane", "", "", [], null);
+    test.community.status = "connecting";
+    await expect(create()).rejects.toThrow(/Reconnect/);
+    test.community.status = "ready";
+    test.session.channels.channelIdentity = () => false;
+    await expect(create()).rejects.toThrow(/labeled channels/);
+    test.session.channels.channelIdentity = () => true;
+    test.responses.pairings = [];
+    await expect(create()).rejects.toThrow(/expired/);
+    test.responses.pairings = [pairing];
+    test.account.revision = "new account";
+    await expect(create()).rejects.toThrow(/changed/);
+    expect(test.session.channelCreation.create).not.toHaveBeenCalled();
+    expect(test.calls).not.toContain("publish");
+  });
+
+  it("reports a committed lane when later steps fail and skips unconfirmed agent dispatch", async () => {
+    const test = setup();
+    const relay = await test.connect();
+    const agent = "c".repeat(64);
+    test.responses.publish = { accepted: false };
+    test.session.channelWrites.addAgents.mockResolvedValueOnce([agent]);
+    const warning = await createLane(relay, "Lane", "", "https://github.com/acme/widgets", [], null, undefined, agent);
+    expect(warning).toMatch(/Created .*Canvas.*pending approval/);
+    expect(test.session.channelCreation.create).toHaveBeenCalledOnce();
+    expect(test.calls.filter(call => call === "publish")).toHaveLength(1);
+  });
+});
 
 describe("Builderlab desktop sign-in", () => {
   it("starts the native login and confirms a first-time CLI pairing", async () => {

@@ -13,6 +13,7 @@ export const KIND_AGENT_PROFILE = 10100;
 export const KIND_REPO_ANNOUNCEMENT = 30617;
 export const KIND_GROUP_METADATA = 39000;
 export const KIND_GROUP_MEMBERS = 39002;
+export const LANE_LABEL = "buzzboard";
 
 export const STATUS_KINDS = [
   KIND_STATUS_OPEN,

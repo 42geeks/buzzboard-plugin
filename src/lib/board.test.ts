@@ -88,6 +88,53 @@ async function boardWith(events: SignedEvent[], me = OWNER) {
 
 // --- lane parsing ---
 
+describe("channel-backed lanes", () => {
+  const relayAuthor = "e".repeat(64);
+  const about = "Milestones\n\nGitHub: https://github.com/acme/widgets\nSync agent: " + SYNC;
+  const channel = (name: string, tags: string[][] = []) => ev(39000, relayAuthor, 11, [
+    ["d", CHANNEL], ["name", name], ["public"], ["t", "stream"],
+    ["t", "buzzboard"], ["P", OWNER], ["about", about], ...tags,
+  ]);
+  const creation = (author: string) => ev(9007, author, 10, [
+    ["h", CHANNEL], ["visibility", "open"], ["t", "buzzboard"], ["about", about],
+  ]);
+
+  it("shares the lane and its cards across viewers and channel renames", async () => {
+    const address = `30617:${OWNER}:buzzboard-${CHANNEL}`;
+    const { data } = await boardWith([channel("发布计划"), creation(OWNER)], STRANGER);
+    expect(data.lanes[0]).toMatchObject({
+      address, owner: OWNER, name: "发布计划", description: "Milestones", channelId: CHANNEL,
+      githubUrl: "https://github.com/acme/widgets", syncAgent: SYNC,
+    });
+    const relay = new StubRelay();
+    await createCard(relay, data.lanes[0], "First task", "", []);
+    const [issue] = relay.submitted;
+    expect(issue.tags).toContainEqual(["a", address]);
+    const reopened = await boardWith([channel("周计划"), creation(OWNER), issue], OWNER);
+    expect(reopened.data.lanes[0].name).toBe("周计划");
+    expect(reopened.data.cards.get(address)?.[0].subject).toBe("First task");
+  });
+
+  it("accepts a sync agent only from the channel creator's signed setup", async () => {
+    const { data } = await boardWith([channel("Plan"), creation(STRANGER)]);
+    expect(data.lanes[0].syncAgent).toBeNull();
+    const other = creation(OWNER);
+    other.tags = other.tags.filter(([tag]) => tag !== "about");
+    expect((await boardWith([channel("Plan"), other])).data.lanes[0].syncAgent).toBeNull();
+  });
+
+  it("skips unrelated, private and archived channels and avoids duplicating repo lanes", async () => {
+    const unrelated = ev(39000, relayAuthor, 10, [
+      ["d", CHANNEL], ["name", "General"], ["public"], ["t", "stream"], ["P", OWNER],
+    ]);
+    for (const row of [unrelated, channel("Old", [["archived"]]), channel("Hidden", [["private"]])]) {
+      expect((await boardWith([row])).data.lanes).toEqual([]);
+    }
+    const { data } = await boardWith([channel("Plan"), laneEvent([["buzz-channel", CHANNEL]])]);
+    expect(data.lanes.map(lane => lane.address)).toEqual([ADDR]);
+  });
+});
+
 describe("lane parsing", () => {
   it("reads channel, github, and sync-agent bindings from tags", async () => {
     const { data } = await boardWith([laneEvent([

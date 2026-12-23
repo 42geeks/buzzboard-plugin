@@ -23,7 +23,13 @@ https://github.com/42geeks/buzzboard-plugin
 2. 点击 **Sign in with Builderlab**。Buzz 会复用已有的 Builderlab 会话，首次登录时请在浏览器完成登录并返回 Buzz。
 3. Buzzboard 会核对 Builderlab 绑定的公钥与当前 Buzz 身份。若出现配对请求，确认工具名为 **Buzzboard CLI**，社区为 `buzz.nothropic.com`，再点击 **Allow**。已有匹配的 CLI 配对可以直接复用。
 
-登录后可以查看看板、创建和移动卡片、分派任务，以及向频道 Canvas 添加看板链接。新建泳道和绑定频道涉及频道或仓库管理，需要使用私钥登录。
+登录后点击 **+ New swimlane**，输入名称并点击 **Create lane**。Buzz 桌面端用当前身份签名，插件无需读取私钥。你可以同时选择 Agent、关联 GitHub 仓库，或稍后在泳道里创建、移动和分派卡片。
+
+### 泳道的共享范围
+
+- 通过 Builderlab 创建泳道会新建一个带 `buzzboard` 标签的公开频道。泳道和卡片对 Nothropic 社区公开。其他成员使用 0.3.0 或更新版本即可在看板中查看。可通过频道 Canvas 的 **Open buzzboard** 返回插件。
+- 这类泳道使用频道 ID 关联卡片，频道改名后仍能找到原有卡片。请保留 `buzzboard` 标签。若频道创建成功但添加 Agent 或写入 Canvas 失败，请按看板上的提示完成剩余设置。
+- 插件也会读取原有的 NIP-34 仓库泳道。发布仓库公告或给既有仓库泳道绑定频道，仍需仓库所有者使用私钥登录。只读取仓库公告的旧版客户端仅显示这类泳道。
 
 如果提示身份不匹配，请在 **Settings → Identity** 和 **Settings → Plugins → Builderlab** 检查当前账号及绑定。若 CLI 已配对到其他社区，请先在 **Settings → Security** 查看已有配对。撤销配对也会影响使用同一配对的其他 CLI 操作。
 
@@ -38,7 +44,7 @@ https://github.com/42geeks/buzzboard-plugin
 ## 其他打开方式
 
 - **试用**　点击 **Explore the demo**，可以用示例数据体验看板。点击 **Exit demo** 返回连接页。
-- **私钥登录**　Windows 用户或需要管理泳道的成员可展开 **Use a private key**，填写自己的 Nostr 私钥（`nsec` 或 64 位十六进制），点击 **Connect**。签名在本地完成，私钥只保存在当前页面的内存中。
+- **私钥登录**　Windows 用户或需要发布仓库公告的成员可展开 **Use a private key**，填写自己的 Nostr 私钥（`nsec` 或 64 位十六进制），点击 **Connect**。签名在本地完成，私钥只保存在当前页面的内存中。
 - **共享任务**　同一社区的成员可以查看各自有权限访问的项目。看板空闲时约每 5 秒刷新一次。
 
 ## 更新

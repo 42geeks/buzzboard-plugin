@@ -1,4 +1,4 @@
-import { KIND_CANVAS, KIND_GIT_ISSUE, KIND_STREAM_MESSAGE, STATUS_KINDS } from "./kinds";
+import { KIND_CANVAS, KIND_GIT_ISSUE, KIND_STREAM_MESSAGE, LANE_LABEL, STATUS_KINDS } from "./kinds";
 import type { BoardRelay } from "./relay";
 
 type IdentitySnapshot = {
@@ -6,7 +6,24 @@ type IdentitySnapshot = {
   revision: string;
   authority: { id: string; identityOrigin: string; apiBasePath: string } | null;
 };
-type Community = { viewer?: string; origin?: string };
+type Community = {
+  viewer?: string;
+  origin?: string;
+  status?: string;
+  cached?: boolean;
+  session?: {
+    channels: { channelIdentity?(): boolean | undefined };
+    channelCreation: {
+      available: boolean;
+      create(input: {
+        name: string; description: string; visibility: "open"; labels: string[];
+      }): Promise<string>;
+    };
+    channelWrites: {
+      addAgents(id: string, keys: string[], active: () => boolean): Promise<readonly string[]>;
+    };
+  };
+};
 interface Service<T> {
   snapshot(): T;
   subscribe(listener: () => void): () => void;
@@ -198,6 +215,25 @@ export async function connectBuilderlab(
     return matching.length > 0;
   }
 
+  async function authorizeWrite() {
+    await verifyAccount();
+    if (!await paired()) throw new Error("Buzz pairing expired. Sign in again.");
+    check();
+  }
+
+  // Buzz itself signs channel operations. The paired CLI only handles board events.
+  async function channelSession() {
+    await authorizeWrite();
+    const { status, cached, session } = buzz.relay.snapshot();
+    if (status !== "ready" || cached || !session) {
+      throw new Error("Reconnect to Nothropic in Buzz before creating a swimlane.");
+    }
+    if (!session.channelCreation?.available || !session.channels?.channelIdentity?.()) {
+      throw new Error("This community needs a Buzz version that supports creating labeled channels.");
+    }
+    return session;
+  }
+
   progress("Checking your Buzz identity…");
   await verifyAccount(initial.status === "signed-in" ? 0 : 4);
   if (!await paired()) {
@@ -209,6 +245,24 @@ export async function connectBuilderlab(
   return {
     pubkey: viewer,
     current,
+    laneChannels: {
+      async create(name, description) {
+        const session = await channelSession();
+        check();
+        const id = await session.channelCreation.create({
+          name, description, visibility: "open", labels: [LANE_LABEL],
+        });
+        check();
+        return id;
+      },
+      async addAgents(channelId, pubkeys) {
+        const session = await channelSession();
+        check();
+        const requested = await session.channelWrites.addAgents(channelId, pubkeys, current);
+        check();
+        if (requested.length) throw new Error("Agent membership is pending approval in Buzz.");
+      },
+    },
     async query(filters) {
       check();
       const events = await run(buzz, "query", signal, filters);
@@ -218,8 +272,7 @@ export async function connectBuilderlab(
     },
     async publish(kind, tags, content) {
       if (!allowedWrites.includes(kind)) throw new Error("This operation requires private key sign-in.");
-      await verifyAccount();
-      if (!await paired()) throw new Error("Buzz pairing expired. Sign in again.");
+      await authorizeWrite();
       const receipt = await run(buzz, "publish", signal, { kind, tags, content });
       check();
       if (receipt?.accepted !== true || typeof receipt.event_id !== "string" || !hexId.test(receipt.event_id)) {

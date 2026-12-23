@@ -66,6 +66,7 @@ export function apply(ctx) {
   var KIND_REPO_ANNOUNCEMENT = 30617;
   var KIND_GROUP_METADATA = 39e3;
   var KIND_GROUP_MEMBERS = 39002;
+  var LANE_LABEL = "buzzboard";
   var STATUS_KINDS = [
     KIND_STATUS_OPEN,
     KIND_STATUS_RESOLVED,
@@ -192,10 +193,62 @@ export function apply(ctx) {
     if (b.rank !== null) return 1;
     return b.updatedAt - a.updatedAt;
   };
+  var channelRepoId = (id) => `buzzboard-${id}`;
+  var desktopBoardUrl = "buzz://plugin?id=local.buzzboard&page=main";
+  var channelIdPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+  var githubFooter = /(?:^|\n\n)GitHub: (https:\/\/github\.com\/[\w-]+\/[\w.-]+)(?:\nSync agent: ([0-9a-f]{64}))?$/;
+  function isOpenLane(event) {
+    const [type, ...labels] = tagValues(event, "t");
+    return type === "stream" && labels.includes(LANE_LABEL) && event.tags.some(([key2]) => key2 === "public") && !event.tags.some(([key2]) => ["private", "archived", "hidden"].includes(key2));
+  }
+  function channelLanes(events, repos) {
+    const occupied = new Set(repos.map((lane) => `${lane.owner}:${lane.channelId}`));
+    const addresses = new Set(repos.map((lane) => lane.address));
+    const creations = /* @__PURE__ */ new Map();
+    const metadata = [];
+    for (const event of events) {
+      if (event.kind === KIND_GROUP_METADATA) metadata.push(event);
+      if (event.kind === KIND_CREATE_CHANNEL && tagValue(event, "visibility") === "open" && tagValues(event, "t").includes(LANE_LABEL)) {
+        creations.set(`${event.pubkey}:${tagValue(event, "h")}`, event);
+      }
+    }
+    const lanes = [];
+    for (const event of latestPerCoord(metadata)) {
+      const channelId = tagValue(event, "d");
+      const owner = tagValue(event, "P");
+      const name = tagValue(event, "name");
+      if (!isOpenLane(event) || !name || !channelId || !channelIdPattern.test(channelId) || !owner || !/^[0-9a-f]{64}$/.test(owner)) continue;
+      const key2 = `${owner}:${channelId}`;
+      const repoId = channelRepoId(channelId);
+      const address = `30617:${owner}:${repoId}`;
+      if (occupied.has(key2) || addresses.has(address)) continue;
+      const created = creations.get(key2);
+      const about = tagValue(event, "about") ?? "";
+      const github = githubFooter.exec(about);
+      const original = created && githubFooter.exec(tagValue(created, "about") ?? "");
+      const syncAgent = github && original && github[1] === original[1] && github[2] === original[2] ? original[2] : null;
+      lanes.push({
+        name,
+        owner,
+        repoId,
+        address,
+        channelId,
+        channelBacked: true,
+        description: about.replace(githubFooter, ""),
+        githubUrl: github?.[1] ?? null,
+        syncAgent: syncAgent ?? null
+      });
+      occupied.add(key2);
+    }
+    return lanes;
+  }
   async function fetchBoard(relay, myPubkey) {
-    const repoEvents = latestPerCoord(
-      await relay.query([{ kinds: [KIND_REPO_ANNOUNCEMENT], limit: 200 }])
-    );
+    const events = await relay.query([
+      { kinds: [KIND_REPO_ANNOUNCEMENT], limit: 200 },
+      { kinds: [KIND_GROUP_METADATA], "#t": [LANE_LABEL], limit: 200 },
+      { kinds: [KIND_CREATE_CHANNEL], "#t": [LANE_LABEL], limit: 200 }
+    ]);
+    const repoEvents = latestPerCoord(events.filter((ev) => ev.kind === KIND_REPO_ANNOUNCEMENT));
     const lanes = repoEvents.flatMap((ev) => {
       const d = tagValue(ev, "d");
       if (!d) return [];
@@ -209,7 +262,9 @@ export function apply(ctx) {
         githubUrl: tagValue(ev, "web") ?? null,
         syncAgent: tagValue(ev, "sync-agent") ?? null
       }];
-    }).sort((a, b) => a.name.localeCompare(b.name));
+    });
+    lanes.push(...channelLanes(events, lanes));
+    lanes.sort((a, b) => a.name.localeCompare(b.name));
     const addresses = lanes.map((l) => l.address);
     const cards = new Map(addresses.map((a) => [a, []]));
     const nameWanted = /* @__PURE__ */ new Set([myPubkey.toLowerCase()]);
@@ -367,7 +422,61 @@ Read it with \`buzz issues get --event ${card.id}\`. When you start, run \`buzz 
 
 Match strictly by the \`buzz:<issue-id>\` markers and "GitHub: <url>" cross-links \u2014 never create a mirror twice. Reply in this thread with a short report after each sync pass.`;
   }
+  async function createChannelLane(relay, channels, name, description, githubUrl, agentPubkeys, syncAgent, syncAgentName) {
+    if (!name || name.startsWith("#") || [...name].length > 120) {
+      throw new Error("Enter a lane name of 1\u2013120 characters without a leading #.");
+    }
+    const slug = githubSlug(githubUrl);
+    if (githubUrl && (!slug || !/^[\w-]+\/[\w.-]+$/.test(slug) || !/^https:\/\/github\.com\//i.test(githubUrl))) {
+      throw new Error("Use a GitHub repository URL such as https://github.com/owner/repo.");
+    }
+    if (syncAgent && (!slug || !/^[0-9a-f]{64}$/.test(syncAgent))) {
+      throw new Error("Choose a GitHub repository and a sync agent.");
+    }
+    const footer = slug ? `GitHub: https://github.com/${slug}` : "";
+    const about = [description, footer].filter(Boolean).join("\n\n") + (syncAgent ? `
+Sync agent: ${syncAgent}` : "");
+    if ([...about].length > 1e3) throw new Error("Shorten the channel description to fit 1,000 characters.");
+    const channelId = await channels.create(name, about);
+    const repoId = channelRepoId(channelId);
+    const warnings = [];
+    try {
+      await addBoardLinkToCanvas(relay, channelId, desktopBoardUrl, relay.pubkey, repoId);
+    } catch {
+      warnings.push("Use the clipboard button to add the Canvas link.");
+    }
+    const staff = new Set(agentPubkeys);
+    if (syncAgent) staff.add(syncAgent);
+    if (staff.size) {
+      try {
+        await channels.addAgents(channelId, [...staff]);
+        if (syncAgent && slug) {
+          await relay.publish(
+            KIND_STREAM_MESSAGE,
+            [["h", channelId], ["p", syncAgent]],
+            syncInstruction(syncAgentName ?? "sync-agent", name, slug, relay.pubkey, repoId)
+          );
+        }
+      } catch (error) {
+        warnings.push("Check agent setup in Buzz. " + (error instanceof Error ? error.message : String(error)));
+      }
+    }
+    if (warnings.length) return `Created \u201C${name}\u201D. ${warnings.join(" ")}`;
+  }
   async function createLane(relay, name, description, githubUrl, agentPubkeys, existingChannelId, boardOrigin, syncAgent, syncAgentName) {
+    if (relay.laneChannels) {
+      if (existingChannelId) throw new Error("Choose a new channel when creating a Builderlab swimlane.");
+      return createChannelLane(
+        relay,
+        relay.laneChannels,
+        name,
+        description,
+        githubUrl,
+        agentPubkeys,
+        syncAgent,
+        syncAgentName
+      );
+    }
     const repoId = name.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[.-]+|[-.]+$/g, "").slice(0, 64) || "lane";
     let channelId = existingChannelId;
     if (!channelId) {
@@ -452,9 +561,9 @@ ${block}
     const current = events[0]?.content ?? "";
     const next = mergeBoardBlock(current, boardCanvasBlock(boardUrl, owner, repoId));
     if (next === current) return;
-    await relay.publish(KIND_CANVAS, [["h", channelId]], next);
+    await relay.publish(KIND_CANVAS, [["h", channelId], ["expected-revision", events[0]?.id ?? "none"]], next);
   }
-  var laneBoardUrl = (origin, lane) => `${origin}/#lane-${lane.repoId}`;
+  var laneBoardUrl = (origin, lane) => lane.channelBacked ? desktopBoardUrl : `${origin}/#lane-${lane.repoId}`;
   async function attachChannel(relay, lane, channelId) {
     const tags = [["d", lane.repoId], ["name", lane.name], ["buzz-channel", channelId]];
     if (lane.description) tags.push(["description", lane.description]);
@@ -655,7 +764,7 @@ What's needed:
       }
     ), "Post assignment message in the lane channel (wakes the agent)", !canDispatch && /* @__PURE__ */ React.createElement("span", { className: "error-inline" }, " \u2014 lane has no channel")), error && /* @__PURE__ */ React.createElement("div", { className: "error" }, error));
   }
-  function NewLaneModal({ session, agents, close, refresh }) {
+  function NewLaneModal({ session, agents, close, refresh, onCreated }) {
     const [name, setName] = (0, import_react.useState)("");
     const [description, setDescription] = (0, import_react.useState)("");
     const [githubUrl, setGithubUrl] = (0, import_react.useState)("");
@@ -665,20 +774,26 @@ What's needed:
     const { busy, error, run: run2 } = useAction(close, refresh);
     const githubLinked = Boolean(githubSlug(githubUrl.trim() || ""));
     const syncing = githubLinked && syncEnabled && syncAgent;
-    return /* @__PURE__ */ React.createElement(Overlay, { close }, /* @__PURE__ */ React.createElement("h2", null, "New swimlane"), /* @__PURE__ */ React.createElement("p", { className: "muted" }, "Creates a channel for the lane's discussion and agent dispatch. Linking a GitHub repo lets a lane agent keep GitHub issues in sync."), /* @__PURE__ */ React.createElement("form", { onSubmit: (e) => {
+    return /* @__PURE__ */ React.createElement(Overlay, { close: () => {
+      if (!busy) close();
+    } }, /* @__PURE__ */ React.createElement("h2", null, "New swimlane"), /* @__PURE__ */ React.createElement("p", { className: "muted" }, session.builderlab ? "Buzz will create an open channel with this name. The lane and its cards will be visible to the community." : "Creates a channel for the lane's discussion and agent dispatch."), /* @__PURE__ */ React.createElement("form", { onSubmit: (e) => {
       e.preventDefault();
+      if (busy || !name.trim()) return;
       const staffed = syncing ? new Set(staff).add(syncAgent) : staff;
-      run2(() => createLane(
-        session.relay,
-        name.trim(),
-        description.trim(),
-        githubUrl.trim(),
-        [...staffed],
-        null,
-        "https://oloapiu.github.io/buzzboard",
-        syncing ? syncAgent : null,
-        syncing ? agents.find((a) => a.pubkey === syncAgent)?.name : void 0
-      ));
+      run2(async () => {
+        const warning = await createLane(
+          session.relay,
+          name.trim(),
+          description.trim(),
+          githubUrl.trim(),
+          [...staffed],
+          null,
+          "https://oloapiu.github.io/buzzboard",
+          syncing ? syncAgent : null,
+          syncing ? agents.find((a) => a.pubkey === syncAgent)?.name : void 0
+        );
+        onCreated(warning || "");
+      });
     } }, /* @__PURE__ */ React.createElement(
       "input",
       {
@@ -721,7 +836,7 @@ What's needed:
           setStaff(next);
         }
       }
-    ), /* @__PURE__ */ React.createElement("span", { className: "agent-name" }, /* @__PURE__ */ React.createElement(BotIcon, null), a.name)))), error && /* @__PURE__ */ React.createElement("div", { className: "error" }, error), /* @__PURE__ */ React.createElement("div", { className: "actions" }, /* @__PURE__ */ React.createElement("button", { type: "button", className: "ghost", onClick: close }, "Cancel"), /* @__PURE__ */ React.createElement("button", { type: "submit", disabled: busy }, busy ? "Creating\u2026" : "Create lane"))));
+    ), /* @__PURE__ */ React.createElement("span", { className: "agent-name" }, /* @__PURE__ */ React.createElement(BotIcon, null), a.name)))), error && /* @__PURE__ */ React.createElement("div", { className: "error" }, error), /* @__PURE__ */ React.createElement("div", { className: "actions" }, /* @__PURE__ */ React.createElement("button", { type: "button", className: "ghost", onClick: close, disabled: busy }, "Cancel"), /* @__PURE__ */ React.createElement("button", { type: "submit", disabled: busy || !name.trim() || githubLinked && syncEnabled && !syncAgent }, busy ? "Creating\u2026" : "Create lane"))));
   }
   function DemoThreadModal({ card, nameOf, close }) {
     const agent = nameOf(card.assignee) || "the agent";
@@ -758,6 +873,7 @@ What's needed:
     const [modal, setModalState] = (0, import_react2.useState)({ kind: "none" });
     const [dropTarget, setDropTarget] = (0, import_react2.useState)(null);
     const [query, setQuery] = (0, import_react2.useState)("");
+    const [laneNotice, setLaneNotice] = (0, import_react2.useState)("");
     const searchRef = (0, import_react2.useRef)(null);
     const dragging = (0, import_react2.useRef)(null);
     (0, import_react2.useEffect)(() => {
@@ -831,7 +947,7 @@ What's needed:
         busyRef.current = modal.kind !== "none";
       });
     }
-    return /* @__PURE__ */ React.createElement("main", { className: "board" }, data.lanes.length > 0 && /* @__PURE__ */ React.createElement("div", { className: "board-toolbar" }, /* @__PURE__ */ React.createElement("div", { className: "search" }, /* @__PURE__ */ React.createElement(SearchIcon, null), /* @__PURE__ */ React.createElement(
+    return /* @__PURE__ */ React.createElement("main", { className: "board" }, laneNotice && /* @__PURE__ */ React.createElement("div", { className: "lane-notice", role: "status" }, /* @__PURE__ */ React.createElement("span", null, laneNotice), /* @__PURE__ */ React.createElement("button", { className: "icon-btn", title: "Dismiss", onClick: () => setLaneNotice("") }, /* @__PURE__ */ React.createElement(XIcon, null))), data.lanes.length > 0 && /* @__PURE__ */ React.createElement("div", { className: "board-toolbar" }, /* @__PURE__ */ React.createElement("div", { className: "search" }, /* @__PURE__ */ React.createElement(SearchIcon, null), /* @__PURE__ */ React.createElement(
       "input",
       {
         ref: searchRef,
@@ -840,7 +956,7 @@ What's needed:
         placeholder: "Filter lanes and cards\u2026",
         "aria-label": "Filter swimlanes"
       }
-    ), query ? /* @__PURE__ */ React.createElement("button", { className: "icon-btn sm", title: "Clear", onClick: () => setQuery("") }, /* @__PURE__ */ React.createElement(XIcon, null)) : /* @__PURE__ */ React.createElement("kbd", { title: "Press / to search" }, "/")), q && /* @__PURE__ */ React.createElement("span", { className: "muted" }, visibleLanes.length, " of ", data.lanes.length, " lanes")), data.lanes.length === 0 && /* @__PURE__ */ React.createElement("p", { className: "muted center" }, session.builderlab ? "No lanes yet." : "No lanes yet \u2014 create your first one."), data.lanes.length > 0 && visibleLanes.length === 0 && /* @__PURE__ */ React.createElement("p", { className: "muted center" }, "No lanes or cards match \u201C", query, "\u201D."), visibleLanes.map((lane) => /* @__PURE__ */ React.createElement("section", { key: lane.address, className: "lane", id: `lane-${lane.repoId}` }, /* @__PURE__ */ React.createElement("div", { className: "lane-head" }, /* @__PURE__ */ React.createElement("div", { className: "lane-info" }, /* @__PURE__ */ React.createElement("div", { className: "lane-title-row" }, /* @__PURE__ */ React.createElement("h2", { className: "lane-name" }, lane.name), /* @__PURE__ */ React.createElement("div", { className: "lane-actions" }, lane.githubUrl && /* @__PURE__ */ React.createElement(
+    ), query ? /* @__PURE__ */ React.createElement("button", { className: "icon-btn sm", title: "Clear", onClick: () => setQuery("") }, /* @__PURE__ */ React.createElement(XIcon, null)) : /* @__PURE__ */ React.createElement("kbd", { title: "Press / to search" }, "/")), q && /* @__PURE__ */ React.createElement("span", { className: "muted" }, visibleLanes.length, " of ", data.lanes.length, " lanes")), data.lanes.length === 0 && /* @__PURE__ */ React.createElement("p", { className: "muted center" }, "No lanes yet. Create a swimlane to start adding cards."), data.lanes.length > 0 && visibleLanes.length === 0 && /* @__PURE__ */ React.createElement("p", { className: "muted center" }, "No lanes or cards match \u201C", query, "\u201D."), visibleLanes.map((lane) => /* @__PURE__ */ React.createElement("section", { key: lane.address, className: "lane", id: `lane-${lane.repoId}` }, /* @__PURE__ */ React.createElement("div", { className: "lane-head" }, /* @__PURE__ */ React.createElement("div", { className: "lane-info" }, /* @__PURE__ */ React.createElement("div", { className: "lane-title-row" }, /* @__PURE__ */ React.createElement("h2", { className: "lane-name" }, lane.name), /* @__PURE__ */ React.createElement("div", { className: "lane-actions" }, lane.githubUrl && /* @__PURE__ */ React.createElement(
       "a",
       {
         className: "icon-btn sm",
@@ -931,7 +1047,14 @@ What's needed:
           ), card.assignee && /* @__PURE__ */ React.createElement("span", { className: "badge assignee", title: card.assignee }, /* @__PURE__ */ React.createElement(BotIcon, null), nameOf(card.assignee)))
         ))
       ));
-    })))), session.builderlab ? /* @__PURE__ */ React.createElement("p", { className: "muted center" }, "Use private key sign-in to create a swimlane or attach a channel.") : /* @__PURE__ */ React.createElement("button", { className: "new-lane", onClick: () => setModal({ kind: "new-lane" }) }, "+ New swimlane"), modal.kind === "card" && /* @__PURE__ */ React.createElement(
+    })))), /* @__PURE__ */ React.createElement(
+      "button",
+      {
+        className: data.lanes.length ? "new-lane" : "first-lane",
+        onClick: () => setModal({ kind: "new-lane" })
+      },
+      "+ New swimlane"
+    ), modal.kind === "card" && /* @__PURE__ */ React.createElement(
       CardModal,
       {
         card: modal.card,
@@ -966,6 +1089,10 @@ What's needed:
       {
         session,
         agents: data.agents,
+        onCreated: (warning) => {
+          setLaneNotice(warning);
+          setQuery("");
+        },
         close: () => setModal({ kind: "none" }),
         refresh
       }
@@ -3659,6 +3786,22 @@ What's needed:
       }
       return matching.length > 0;
     }
+    async function authorizeWrite() {
+      await verifyAccount();
+      if (!await paired()) throw new Error("Buzz pairing expired. Sign in again.");
+      check();
+    }
+    async function channelSession() {
+      await authorizeWrite();
+      const { status, cached, session } = buzz.relay.snapshot();
+      if (status !== "ready" || cached || !session) {
+        throw new Error("Reconnect to Nothropic in Buzz before creating a swimlane.");
+      }
+      if (!session.channelCreation?.available || !session.channels?.channelIdentity?.()) {
+        throw new Error("This community needs a Buzz version that supports creating labeled channels.");
+      }
+      return session;
+    }
     progress("Checking your Buzz identity\u2026");
     await verifyAccount(initial.status === "signed-in" ? 0 : 4);
     if (!await paired()) {
@@ -3670,6 +3813,27 @@ What's needed:
     return {
       pubkey: viewer,
       current,
+      laneChannels: {
+        async create(name, description) {
+          const session = await channelSession();
+          check();
+          const id = await session.channelCreation.create({
+            name,
+            description,
+            visibility: "open",
+            labels: [LANE_LABEL]
+          });
+          check();
+          return id;
+        },
+        async addAgents(channelId, pubkeys) {
+          const session = await channelSession();
+          check();
+          const requested = await session.channelWrites.addAgents(channelId, pubkeys, current);
+          check();
+          if (requested.length) throw new Error("Agent membership is pending approval in Buzz.");
+        }
+      },
       async query(filters) {
         check();
         const events = await run(buzz, "query", signal, filters);
@@ -3679,8 +3843,7 @@ What's needed:
       },
       async publish(kind, tags, content) {
         if (!allowedWrites.includes(kind)) throw new Error("This operation requires private key sign-in.");
-        await verifyAccount();
-        if (!await paired()) throw new Error("Buzz pairing expired. Sign in again.");
+        await authorizeWrite();
         const receipt = await run(buzz, "publish", signal, { kind, tags, content });
         check();
         if (receipt?.accepted !== true || typeof receipt.event_id !== "string" || !hexId.test(receipt.event_id)) {
@@ -3871,7 +4034,7 @@ What's needed:
         className: "buzzboard-page",
         style: { height: "100%", width: "100%", overflow: "auto", contain: "paint" }
       },
-        React.createElement("style", null, "@scope (.buzzboard-page) {/* Catppuccin Latte / Macchiato with mauve primary — mirrors buzz desktop's\n   theme tokens (desktop/src/shared/styles/globals/theme.css). */\n\n:scope {\n  --radius: 0.625rem;\n  /* Latte */\n  --background: hsl(220 23% 95%);\n  --surface: hsl(220 22% 92%);          /* mantle — lanes, topbar, modals */\n  --card: hsl(220 40% 98.5%);           /* elevated card face */\n  --well: hsl(223 16% 88%);             /* column wells */\n  --foreground: hsl(234 16% 35%);\n  --muted-foreground: hsl(233 13% 47%);\n  --faint-foreground: hsl(232 10% 58%);\n  --border: hsl(225 14% 80%);\n  --border-strong: hsl(225 14% 70%);\n  --primary: hsl(266 85% 58%);          /* mauve */\n  --primary-soft: hsl(266 85% 58% / 0.11);\n  --primary-foreground: hsl(220 23% 95%);\n  --destructive: hsl(347 87% 44%);\n  --destructive-soft: hsl(347 87% 44% / 0.1);\n  --green: hsl(109 58% 40%);\n  --yellow: hsl(35 77% 49%);\n  --blue: hsl(220 91% 54%);\n  --overlay: hsl(228 11% 65%);\n  --shadow-card: 0 1px 2px hsl(234 16% 35% / 0.08), 0 1px 1px hsl(234 16% 35% / 0.05);\n  --shadow-card-hover: 0 3px 8px hsl(234 16% 35% / 0.14), 0 1px 2px hsl(234 16% 35% / 0.08);\n  --shadow-modal: 0 20px 50px hsl(234 16% 25% / 0.3);\n}\n\n@media (prefers-color-scheme: dark) {\n  :scope {\n    /* Macchiato */\n    --background: hsl(232 23% 18%);\n    --surface: hsl(233 23% 15%);\n    --card: hsl(230 19% 26%);\n    --well: hsl(231 23% 16%);\n    --foreground: hsl(227 68% 88%);\n    --muted-foreground: hsl(228 39% 73%);\n    --faint-foreground: hsl(228 24% 60%);\n    --border: hsl(230 19% 30%);\n    --border-strong: hsl(230 17% 40%);\n    --primary: hsl(267 83% 80%);\n    --primary-soft: hsl(267 83% 80% / 0.14);\n    --primary-foreground: hsl(232 23% 18%);\n    --destructive: hsl(351 74% 73%);\n    --destructive-soft: hsl(351 74% 73% / 0.14);\n    --green: hsl(105 48% 72%);\n    --yellow: hsl(40 70% 78%);\n    --blue: hsl(220 83% 75%);\n    --overlay: hsl(230 12% 49%);\n    --shadow-card: 0 1px 2px hsl(232 23% 8% / 0.5);\n    --shadow-card-hover: 0 4px 10px hsl(232 23% 8% / 0.6);\n    --shadow-modal: 0 20px 50px hsl(232 23% 6% / 0.7);\n  }\n}\n\n* { box-sizing: border-box; margin: 0; }\n:scope { color-scheme: light dark; background: var(--background); }\n:scope {\n  font-family: \"Inter Variable\", Inter, \"Avenir Next\", \"Segoe UI\", sans-serif;\n  background: transparent;\n  color: var(--foreground);\n  line-height: 1.45;\n  font-size: 0.9375rem;\n}\n/* brand watermark: the logo masked in foreground ink at whisper opacity,\n   fixed behind everything (html carries the page background so z-index -1\n   still paints above it) */\n:scope::before {\n  content: \"\";\n  position: fixed;\n  right: -3.5rem;\n  bottom: -2.5rem;\n  width: 30rem;\n  height: 19.64rem; /* 840:550 */\n  background: var(--foreground);\n  opacity: 0.03;\n  -webkit-mask: url(\"/icon.svg\") no-repeat center / contain;\n  mask: url(\"/icon.svg\") no-repeat center / contain;\n  pointer-events: none;\n  z-index: -1;\n}\n::selection { background: var(--primary-soft); }\n\n.muted { color: var(--muted-foreground); font-size: 0.84em; }\n.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }\n.center { text-align: center; margin-top: 4rem; }\na { color: var(--primary); }\n\n.error {\n  margin: 0.75rem 1rem; padding: 0.6rem 0.85rem; border-radius: var(--radius);\n  background: var(--destructive-soft); border: 1px solid var(--destructive);\n  color: var(--destructive); font-size: 0.85rem;\n}\n.error-inline { color: var(--destructive); font-size: 0.8rem; }\n.notice {\n  padding: 0.7rem 0.9rem; border-radius: var(--radius);\n  background: var(--destructive-soft); border: 1px solid var(--destructive);\n  color: var(--foreground); font-size: 0.88rem;\n}\n.notice a { color: var(--destructive); font-weight: 600; }\n\nbutton {\n  border: none; border-radius: calc(var(--radius) - 2px); padding: 0.48rem 1rem;\n  cursor: pointer; background: var(--primary); color: var(--primary-foreground);\n  font: inherit; font-size: 0.85rem; font-weight: 500;\n  transition: filter 120ms ease, background 120ms ease;\n}\nbutton:hover:not(:disabled) { filter: brightness(1.08); }\nbutton:disabled { opacity: 0.45; cursor: default; }\nbutton.ghost {\n  background: transparent; color: var(--foreground); border: 1px solid var(--border);\n}\nbutton.ghost:hover:not(:disabled) { background: var(--primary-soft); border-color: var(--border-strong); filter: none; }\n\ninput, textarea, select {\n  width: 100%; padding: 0.5rem 0.7rem; border: 1px solid var(--border);\n  border-radius: calc(var(--radius) - 2px); font: inherit; font-size: 0.88rem;\n  background: var(--card); color: var(--foreground);\n  transition: border-color 120ms ease, box-shadow 120ms ease;\n}\nselect {\n  appearance: none; cursor: pointer; padding-right: 2.1rem;\n  background-image: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%238c8fa1' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E\");\n  background-repeat: no-repeat; background-position: right 0.65rem center;\n}\nselect:hover { border-color: var(--border-strong); }\ninput:focus, textarea:focus, select:focus {\n  outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft);\n}\ninput::placeholder, textarea::placeholder { color: var(--faint-foreground); }\n\n/* --- settings --- */\n.settings { max-width: 26rem; margin: 5rem auto; padding: 0 1rem; }\n.settings h1 { letter-spacing: -0.02em; margin-bottom: 0.25rem; }\n.settings .builderlab-login, .settings form { margin: 1.35rem 0; display: grid; gap: 0.7rem; }\n.settings .builderlab-login button { min-height: 2.65rem; font-weight: 600; }\n.settings .builderlab-login p { line-height: 1.55; }\n.settings .error { margin: 0.75rem 0; }\n.settings details { border-block: 1px solid var(--border); }\n.settings summary { padding: 0.9rem 0; font-size: 0.88rem; cursor: pointer; }\n.settings summary:hover { color: var(--primary); }\n.settings form { margin-top: 0; }\n.settings label { display: grid; gap: 0.35rem; font-size: 0.82rem; color: var(--muted-foreground); font-weight: 500; }\n\n/* --- icons, pills, icon buttons --- */\nsvg { width: 1em; height: 1em; flex-shrink: 0; }\n\n.icon-btn {\n  display: inline-flex; align-items: center; justify-content: center;\n  width: 1.9rem; height: 1.9rem; padding: 0; border-radius: calc(var(--radius) - 3px);\n  background: transparent; border: none; color: var(--faint-foreground);\n  font-size: 1rem; cursor: pointer;\n  transition: color 120ms ease, background 120ms ease;\n}\n.icon-btn:hover { background: var(--primary-soft); color: var(--primary); filter: none; }\n.icon-btn.sm { width: 1.55rem; height: 1.55rem; font-size: 0.85rem; }\n.icon-btn.ok { color: var(--green); }\n\n.pill {\n  display: inline-flex; align-items: center; gap: 0.32rem;\n  padding: 0.18rem 0.65rem; border-radius: 999px; border: none; cursor: pointer;\n  font: inherit; font-size: 0.72rem; font-weight: 500;\n  background: var(--primary-soft); color: var(--primary);\n  transition: filter 120ms ease;\n}\n.pill:hover { filter: brightness(1.12); }\n.pill.warn { background: var(--destructive-soft); color: var(--destructive); }\n.pill svg { font-size: 0.8rem; }\n\n/* --- chrome --- */\n.topbar {\n  position: sticky; top: 0; z-index: 5;\n  display: flex; justify-content: space-between; align-items: center;\n  padding: 0.5rem 1.1rem; background: var(--surface);\n  border-bottom: 1px solid var(--border);\n}\n.brand { display: flex; align-items: center; gap: 0.7rem; min-width: 0; }\n.logo { display: inline-flex; color: var(--primary); }\n.logo svg { width: 1.5rem; height: auto; }\n.brand .logo { margin-right: -0.15rem; }\n.settings-brand { color: var(--primary); margin-bottom: 0.6rem; }\n.settings-brand svg { width: 3.2rem; height: auto; }\n.wordmark { font-weight: 700; font-size: 1.02rem; letter-spacing: -0.02em; }\n.wordmark em { font-style: normal; color: var(--primary); }\n.brand-sep { width: 1px; height: 1.1rem; background: var(--border-strong); }\n.community {\n  display: inline-flex; align-items: center; gap: 0.4rem; min-width: 0;\n  font-size: 0.8rem; color: var(--muted-foreground);\n  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;\n}\n.community svg { color: var(--faint-foreground); font-size: 0.85rem; }\n.topbar-right { display: flex; align-items: center; gap: 0.5rem; }\n.user-chip {\n  padding: 0.2rem 0.7rem; border-radius: 999px; font-size: 0.78rem; font-weight: 500;\n  background: var(--primary-soft); color: var(--primary);\n}\n\n/* --- board --- */\n.board { padding: 1.1rem; display: grid; gap: 1.1rem; }\n.board-toolbar { display: flex; align-items: center; gap: 0.8rem; }\n.search {\n  position: relative; display: flex; align-items: center;\n  width: 100%; max-width: 22rem;\n}\n.search > svg {\n  position: absolute; left: 0.7rem; font-size: 0.9rem;\n  color: var(--faint-foreground); pointer-events: none;\n}\n.search input { padding-left: 2.1rem; padding-right: 2.1rem; }\n.search .icon-btn { position: absolute; right: 0.3rem; }\n.search kbd {\n  position: absolute; right: 0.55rem;\n  padding: 0.05rem 0.42rem; border-radius: 4px;\n  border: 1px solid var(--border); border-bottom-width: 2px;\n  background: var(--well); color: var(--faint-foreground);\n  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.72rem;\n  pointer-events: none;\n}\n.search:focus-within kbd { display: none; }\n.lane {\n  background: var(--surface); border: 1px solid var(--border);\n  border-radius: var(--radius); overflow: hidden;\n}\n.lane-head {\n  display: flex; justify-content: space-between; align-items: center; gap: 1rem;\n  padding: 0.65rem 0.95rem 0.6rem; border-bottom: 1px solid var(--border);\n}\n.lane-info { min-width: 0; }\n.lane-title-row { display: flex; align-items: center; gap: 0.35rem; }\n.lane-name { font-size: 0.95rem; font-weight: 600; letter-spacing: -0.01em; }\n.lane-actions { display: flex; align-items: center; gap: 0.15rem; margin-left: 0.35rem; }\n.lane-desc {\n  margin-top: 0.05rem; font-size: 0.78rem; color: var(--muted-foreground);\n  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;\n}\nbutton.sm { padding: 0.32rem 0.75rem; font-size: 0.78rem; display: inline-flex; align-items: center; gap: 0.35rem; }\nbutton.sm svg { font-size: 0.8rem; }\n\n.columns {\n  display: grid; grid-template-columns: repeat(6, minmax(9.5rem, 1fr));\n  gap: 0.55rem; padding: 0.65rem;\n}\n.column {\n  background: var(--well); border-radius: calc(var(--radius) - 2px);\n  padding: 0.45rem; min-height: 7.5rem; display: flex; flex-direction: column;\n}\n.column-head {\n  display: flex; justify-content: space-between; align-items: center;\n  padding: 0 0.3rem 0.45rem;\n  font-size: 0.68rem; font-weight: 600; text-transform: uppercase;\n  letter-spacing: 0.05em; color: var(--muted-foreground);\n}\n.column-head .count { color: var(--faint-foreground); font-weight: 500; font-variant-numeric: tabular-nums; }\n.dot {\n  display: inline-block; width: 0.5rem; height: 0.5rem; border-radius: 999px;\n  margin-right: 0.35rem; vertical-align: 1px; background: var(--overlay);\n}\n.dot-triage { background: var(--yellow); }\n.dot-in_progress { background: var(--blue); }\n.dot-in_review { background: var(--primary); }\n.dot-done { background: var(--green); }\n\n.cell {\n  display: grid; gap: 0.45rem; align-content: start; flex: 1;\n  border-radius: calc(var(--radius) - 4px); padding: 0.1rem;\n  transition: background 120ms ease, box-shadow 120ms ease;\n}\n.cell.drop-over {\n  background: var(--primary-soft);\n  box-shadow: inset 0 0 0 2px var(--primary);\n}\n\n.card {\n  background: var(--card); border: 1px solid var(--border);\n  border-radius: calc(var(--radius) - 3px); padding: 0.55rem 0.65rem;\n  cursor: grab; font-size: 0.85rem; box-shadow: var(--shadow-card);\n  transition: box-shadow 130ms ease, transform 130ms ease, border-color 130ms ease;\n}\n.card:hover {\n  border-color: var(--border-strong); box-shadow: var(--shadow-card-hover);\n  transform: translateY(-1px);\n}\n.card:active { cursor: grabbing; }\n.card-title { font-weight: 500; line-height: 1.35; }\n.card-meta { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.4rem; align-items: center; }\n.card-meta:empty { display: none; }\n.badge {\n  display: inline-flex; align-items: center; gap: 0.28rem;\n  padding: 0.1rem 0.45rem; border-radius: 5px; font-size: 0.7rem;\n  background: var(--well); color: var(--muted-foreground); text-decoration: none;\n}\n.badge svg { font-size: 0.78rem; }\n.badge.blocked { background: var(--destructive-soft); color: var(--destructive); font-weight: 600; }\n.badge.assignee { background: var(--primary-soft); color: var(--primary); font-weight: 500; margin-left: auto; }\n.card-meta .icon-btn.sm { color: var(--faint-foreground); }\n.card-meta .icon-btn.sm:hover { color: var(--primary); }\n.inline-link { display: flex; align-items: center; gap: 0.45rem; font-size: 0.85rem; color: var(--muted-foreground); }\n.agent-name { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--foreground); }\n.agent-name svg { color: var(--primary); }\n\n.new-lane {\n  justify-self: start; background: transparent; color: var(--muted-foreground);\n  border: 1.5px dashed var(--border-strong);\n}\n.new-lane:hover:not(:disabled) { color: var(--primary); border-color: var(--primary); background: var(--primary-soft); filter: none; }\n\n/* --- modals --- */\n.overlay {\n  position: fixed; inset: 0; background: hsl(232 23% 8% / 0.45);\n  backdrop-filter: blur(2px);\n  display: flex; align-items: flex-start; justify-content: center;\n  padding: 3.5rem 1rem; overflow-y: auto; z-index: 10;\n}\n.modal {\n  background: var(--surface); border: 1px solid var(--border);\n  border-radius: var(--radius); padding: 1.5rem;\n  width: 100%; max-width: 34rem; display: grid; gap: 0.8rem;\n  box-shadow: var(--shadow-modal);\n  animation: modal-in 140ms ease;\n}\n@keyframes modal-in {\n  from { opacity: 0; transform: translateY(6px) scale(0.99); }\n  to { opacity: 1; transform: none; }\n}\n.modal h2 { font-size: 1.1rem; letter-spacing: -0.01em; }\n.modal form { display: grid; gap: 0.8rem; }\n.modal-head { display: flex; justify-content: space-between; align-items: start; gap: 1rem; }\n.modal .body {\n  background: var(--well); border-radius: calc(var(--radius) - 3px); padding: 0.75rem;\n  font-size: 0.85rem; white-space: pre-wrap; font-family: inherit;\n  max-height: 16rem; overflow-y: auto;\n}\n.row { display: flex; gap: 0.6rem; align-items: end; }\n.row label { flex: 1; display: grid; gap: 0.3rem; font-size: 0.78rem; color: var(--muted-foreground); font-weight: 500; }\n.check { display: flex; gap: 0.5rem; align-items: center; font-size: 0.85rem; color: var(--muted-foreground); }\n.check input { width: auto; accent-color: var(--primary); }\n/* keep fieldset in normal flow — display:grid collapses the legend to\n   min-content width and it wraps word-by-word */\nfieldset {\n  border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px);\n  padding: 0.55rem 0.85rem 0.75rem; min-width: 0;\n}\nfieldset > * + * { margin-top: 0.5rem; }\nlegend {\n  font-size: 0.78rem; color: var(--muted-foreground); font-weight: 500;\n  padding: 0 0.35rem; white-space: nowrap;\n}\n.actions { display: flex; justify-content: flex-end; gap: 0.6rem; }\n\n/* --- demo mode --- */\n.demo-pill { background: var(--yellow); color: var(--background); cursor: help; }\n.demo-invite { margin-top: 1.2rem; text-align: center; }\n.ghost-link {\n  font-size: 0.82rem; color: var(--muted-foreground); text-decoration: none;\n  border: 1px solid var(--border); border-radius: calc(var(--radius) - 3px);\n  padding: 0.32rem 0.75rem;\n}\n.ghost-link:hover { color: var(--primary); border-color: var(--border-strong); }\n.thread { display: grid; gap: 0.55rem; }\n.msg {\n  background: var(--well); border-radius: calc(var(--radius) - 3px);\n  padding: 0.6rem 0.75rem; font-size: 0.86rem; max-width: 92%;\n}\n.msg.me { background: var(--primary-soft); justify-self: end; }\n.msg .who {\n  display: flex; align-items: center; gap: 0.35rem; margin-bottom: 0.2rem;\n  font-size: 0.72rem; font-weight: 600; color: var(--muted-foreground);\n}\n.msg .who svg { color: var(--primary); }\n.explain {\n  border-left: 3px solid var(--primary); background: var(--primary-soft);\n  border-radius: 0 calc(var(--radius) - 3px) calc(var(--radius) - 3px) 0;\n  padding: 0.7rem 0.85rem; font-size: 0.84rem; color: var(--foreground);\n}\n.explain code { font-size: 0.78rem; }\n}"),
+        React.createElement("style", null, "@scope (.buzzboard-page) {/* Catppuccin Latte / Macchiato with mauve primary — mirrors buzz desktop's\n   theme tokens (desktop/src/shared/styles/globals/theme.css). */\n\n:scope {\n  --radius: 0.625rem;\n  /* Latte */\n  --background: hsl(220 23% 95%);\n  --surface: hsl(220 22% 92%);          /* mantle — lanes, topbar, modals */\n  --card: hsl(220 40% 98.5%);           /* elevated card face */\n  --well: hsl(223 16% 88%);             /* column wells */\n  --foreground: hsl(234 16% 35%);\n  --muted-foreground: hsl(233 13% 47%);\n  --faint-foreground: hsl(232 10% 58%);\n  --border: hsl(225 14% 80%);\n  --border-strong: hsl(225 14% 70%);\n  --primary: hsl(266 85% 58%);          /* mauve */\n  --primary-soft: hsl(266 85% 58% / 0.11);\n  --primary-foreground: hsl(220 23% 95%);\n  --destructive: hsl(347 87% 44%);\n  --destructive-soft: hsl(347 87% 44% / 0.1);\n  --green: hsl(109 58% 40%);\n  --yellow: hsl(35 77% 49%);\n  --blue: hsl(220 91% 54%);\n  --overlay: hsl(228 11% 65%);\n  --shadow-card: 0 1px 2px hsl(234 16% 35% / 0.08), 0 1px 1px hsl(234 16% 35% / 0.05);\n  --shadow-card-hover: 0 3px 8px hsl(234 16% 35% / 0.14), 0 1px 2px hsl(234 16% 35% / 0.08);\n  --shadow-modal: 0 20px 50px hsl(234 16% 25% / 0.3);\n}\n\n@media (prefers-color-scheme: dark) {\n  :scope {\n    /* Macchiato */\n    --background: hsl(232 23% 18%);\n    --surface: hsl(233 23% 15%);\n    --card: hsl(230 19% 26%);\n    --well: hsl(231 23% 16%);\n    --foreground: hsl(227 68% 88%);\n    --muted-foreground: hsl(228 39% 73%);\n    --faint-foreground: hsl(228 24% 60%);\n    --border: hsl(230 19% 30%);\n    --border-strong: hsl(230 17% 40%);\n    --primary: hsl(267 83% 80%);\n    --primary-soft: hsl(267 83% 80% / 0.14);\n    --primary-foreground: hsl(232 23% 18%);\n    --destructive: hsl(351 74% 73%);\n    --destructive-soft: hsl(351 74% 73% / 0.14);\n    --green: hsl(105 48% 72%);\n    --yellow: hsl(40 70% 78%);\n    --blue: hsl(220 83% 75%);\n    --overlay: hsl(230 12% 49%);\n    --shadow-card: 0 1px 2px hsl(232 23% 8% / 0.5);\n    --shadow-card-hover: 0 4px 10px hsl(232 23% 8% / 0.6);\n    --shadow-modal: 0 20px 50px hsl(232 23% 6% / 0.7);\n  }\n}\n\n* { box-sizing: border-box; margin: 0; }\n:scope { color-scheme: light dark; background: var(--background); }\n:scope {\n  font-family: \"Inter Variable\", Inter, \"Avenir Next\", \"Segoe UI\", sans-serif;\n  background: transparent;\n  color: var(--foreground);\n  line-height: 1.45;\n  font-size: 0.9375rem;\n}\n/* brand watermark: the logo masked in foreground ink at whisper opacity,\n   fixed behind everything (html carries the page background so z-index -1\n   still paints above it) */\n:scope::before {\n  content: \"\";\n  position: fixed;\n  right: -3.5rem;\n  bottom: -2.5rem;\n  width: 30rem;\n  height: 19.64rem; /* 840:550 */\n  background: var(--foreground);\n  opacity: 0.03;\n  -webkit-mask: url(\"/icon.svg\") no-repeat center / contain;\n  mask: url(\"/icon.svg\") no-repeat center / contain;\n  pointer-events: none;\n  z-index: -1;\n}\n::selection { background: var(--primary-soft); }\n\n.muted { color: var(--muted-foreground); font-size: 0.84em; }\n.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }\n.center { text-align: center; margin-top: 4rem; }\na { color: var(--primary); }\n\n.error {\n  margin: 0.75rem 1rem; padding: 0.6rem 0.85rem; border-radius: var(--radius);\n  background: var(--destructive-soft); border: 1px solid var(--destructive);\n  color: var(--destructive); font-size: 0.85rem;\n}\n.error-inline { color: var(--destructive); font-size: 0.8rem; }\n.notice {\n  padding: 0.7rem 0.9rem; border-radius: var(--radius);\n  background: var(--destructive-soft); border: 1px solid var(--destructive);\n  color: var(--foreground); font-size: 0.88rem;\n}\n.notice a { color: var(--destructive); font-weight: 600; }\n\nbutton {\n  border: none; border-radius: calc(var(--radius) - 2px); padding: 0.48rem 1rem;\n  cursor: pointer; background: var(--primary); color: var(--primary-foreground);\n  font: inherit; font-size: 0.85rem; font-weight: 500;\n  transition: filter 120ms ease, background 120ms ease;\n}\nbutton:hover:not(:disabled) { filter: brightness(1.08); }\nbutton:disabled { opacity: 0.45; cursor: default; }\nbutton.ghost {\n  background: transparent; color: var(--foreground); border: 1px solid var(--border);\n}\nbutton.ghost:hover:not(:disabled) { background: var(--primary-soft); border-color: var(--border-strong); filter: none; }\n\ninput, textarea, select {\n  width: 100%; padding: 0.5rem 0.7rem; border: 1px solid var(--border);\n  border-radius: calc(var(--radius) - 2px); font: inherit; font-size: 0.88rem;\n  background: var(--card); color: var(--foreground);\n  transition: border-color 120ms ease, box-shadow 120ms ease;\n}\nselect {\n  appearance: none; cursor: pointer; padding-right: 2.1rem;\n  background-image: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%238c8fa1' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E\");\n  background-repeat: no-repeat; background-position: right 0.65rem center;\n}\nselect:hover { border-color: var(--border-strong); }\ninput:focus, textarea:focus, select:focus {\n  outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft);\n}\ninput::placeholder, textarea::placeholder { color: var(--faint-foreground); }\n\n/* --- settings --- */\n.settings { max-width: 26rem; margin: 5rem auto; padding: 0 1rem; }\n.settings h1 { letter-spacing: -0.02em; margin-bottom: 0.25rem; }\n.settings .builderlab-login, .settings form { margin: 1.35rem 0; display: grid; gap: 0.7rem; }\n.settings .builderlab-login button { min-height: 2.65rem; font-weight: 600; }\n.settings .builderlab-login p { line-height: 1.55; }\n.settings .error { margin: 0.75rem 0; }\n.settings details { border-block: 1px solid var(--border); }\n.settings summary { padding: 0.9rem 0; font-size: 0.88rem; cursor: pointer; }\n.settings summary:hover { color: var(--primary); }\n.settings form { margin-top: 0; }\n.settings label { display: grid; gap: 0.35rem; font-size: 0.82rem; color: var(--muted-foreground); font-weight: 500; }\n\n/* --- icons, pills, icon buttons --- */\nsvg { width: 1em; height: 1em; flex-shrink: 0; }\n\n.icon-btn {\n  display: inline-flex; align-items: center; justify-content: center;\n  width: 1.9rem; height: 1.9rem; padding: 0; border-radius: calc(var(--radius) - 3px);\n  background: transparent; border: none; color: var(--faint-foreground);\n  font-size: 1rem; cursor: pointer;\n  transition: color 120ms ease, background 120ms ease;\n}\n.icon-btn:hover { background: var(--primary-soft); color: var(--primary); filter: none; }\n.icon-btn.sm { width: 1.55rem; height: 1.55rem; font-size: 0.85rem; }\n.icon-btn.ok { color: var(--green); }\n\n.pill {\n  display: inline-flex; align-items: center; gap: 0.32rem;\n  padding: 0.18rem 0.65rem; border-radius: 999px; border: none; cursor: pointer;\n  font: inherit; font-size: 0.72rem; font-weight: 500;\n  background: var(--primary-soft); color: var(--primary);\n  transition: filter 120ms ease;\n}\n.pill:hover { filter: brightness(1.12); }\n.pill.warn { background: var(--destructive-soft); color: var(--destructive); }\n.pill svg { font-size: 0.8rem; }\n\n/* --- chrome --- */\n.topbar {\n  position: sticky; top: 0; z-index: 5;\n  display: flex; justify-content: space-between; align-items: center;\n  padding: 0.5rem 1.1rem; background: var(--surface);\n  border-bottom: 1px solid var(--border);\n}\n.brand { display: flex; align-items: center; gap: 0.7rem; min-width: 0; }\n.logo { display: inline-flex; color: var(--primary); }\n.logo svg { width: 1.5rem; height: auto; }\n.brand .logo { margin-right: -0.15rem; }\n.settings-brand { color: var(--primary); margin-bottom: 0.6rem; }\n.settings-brand svg { width: 3.2rem; height: auto; }\n.wordmark { font-weight: 700; font-size: 1.02rem; letter-spacing: -0.02em; }\n.wordmark em { font-style: normal; color: var(--primary); }\n.brand-sep { width: 1px; height: 1.1rem; background: var(--border-strong); }\n.community {\n  display: inline-flex; align-items: center; gap: 0.4rem; min-width: 0;\n  font-size: 0.8rem; color: var(--muted-foreground);\n  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;\n}\n.community svg { color: var(--faint-foreground); font-size: 0.85rem; }\n.topbar-right { display: flex; align-items: center; gap: 0.5rem; }\n.user-chip {\n  padding: 0.2rem 0.7rem; border-radius: 999px; font-size: 0.78rem; font-weight: 500;\n  background: var(--primary-soft); color: var(--primary);\n}\n\n/* --- board --- */\n.board { padding: 1.1rem; display: grid; gap: 1.1rem; }\n.board-toolbar { display: flex; align-items: center; gap: 0.8rem; }\n.search {\n  position: relative; display: flex; align-items: center;\n  width: 100%; max-width: 22rem;\n}\n.search > svg {\n  position: absolute; left: 0.7rem; font-size: 0.9rem;\n  color: var(--faint-foreground); pointer-events: none;\n}\n.search input { padding-left: 2.1rem; padding-right: 2.1rem; }\n.search .icon-btn { position: absolute; right: 0.3rem; }\n.search kbd {\n  position: absolute; right: 0.55rem;\n  padding: 0.05rem 0.42rem; border-radius: 4px;\n  border: 1px solid var(--border); border-bottom-width: 2px;\n  background: var(--well); color: var(--faint-foreground);\n  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.72rem;\n  pointer-events: none;\n}\n.search:focus-within kbd { display: none; }\n.lane {\n  background: var(--surface); border: 1px solid var(--border);\n  border-radius: var(--radius); overflow: hidden;\n}\n.lane-head {\n  display: flex; justify-content: space-between; align-items: center; gap: 1rem;\n  padding: 0.65rem 0.95rem 0.6rem; border-bottom: 1px solid var(--border);\n}\n.lane-info { min-width: 0; }\n.lane-title-row { display: flex; align-items: center; gap: 0.35rem; }\n.lane-name { font-size: 0.95rem; font-weight: 600; letter-spacing: -0.01em; }\n.lane-actions { display: flex; align-items: center; gap: 0.15rem; margin-left: 0.35rem; }\n.lane-desc {\n  margin-top: 0.05rem; font-size: 0.78rem; color: var(--muted-foreground);\n  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;\n}\nbutton.sm { padding: 0.32rem 0.75rem; font-size: 0.78rem; display: inline-flex; align-items: center; gap: 0.35rem; }\nbutton.sm svg { font-size: 0.8rem; }\n\n.columns {\n  display: grid; grid-template-columns: repeat(6, minmax(9.5rem, 1fr));\n  gap: 0.55rem; padding: 0.65rem;\n}\n.column {\n  background: var(--well); border-radius: calc(var(--radius) - 2px);\n  padding: 0.45rem; min-height: 7.5rem; display: flex; flex-direction: column;\n}\n.column-head {\n  display: flex; justify-content: space-between; align-items: center;\n  padding: 0 0.3rem 0.45rem;\n  font-size: 0.68rem; font-weight: 600; text-transform: uppercase;\n  letter-spacing: 0.05em; color: var(--muted-foreground);\n}\n.column-head .count { color: var(--faint-foreground); font-weight: 500; font-variant-numeric: tabular-nums; }\n.dot {\n  display: inline-block; width: 0.5rem; height: 0.5rem; border-radius: 999px;\n  margin-right: 0.35rem; vertical-align: 1px; background: var(--overlay);\n}\n.dot-triage { background: var(--yellow); }\n.dot-in_progress { background: var(--blue); }\n.dot-in_review { background: var(--primary); }\n.dot-done { background: var(--green); }\n\n.cell {\n  display: grid; gap: 0.45rem; align-content: start; flex: 1;\n  border-radius: calc(var(--radius) - 4px); padding: 0.1rem;\n  transition: background 120ms ease, box-shadow 120ms ease;\n}\n.cell.drop-over {\n  background: var(--primary-soft);\n  box-shadow: inset 0 0 0 2px var(--primary);\n}\n\n.card {\n  background: var(--card); border: 1px solid var(--border);\n  border-radius: calc(var(--radius) - 3px); padding: 0.55rem 0.65rem;\n  cursor: grab; font-size: 0.85rem; box-shadow: var(--shadow-card);\n  transition: box-shadow 130ms ease, transform 130ms ease, border-color 130ms ease;\n}\n.card:hover {\n  border-color: var(--border-strong); box-shadow: var(--shadow-card-hover);\n  transform: translateY(-1px);\n}\n.card:active { cursor: grabbing; }\n.card-title { font-weight: 500; line-height: 1.35; }\n.card-meta { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.4rem; align-items: center; }\n.card-meta:empty { display: none; }\n.badge {\n  display: inline-flex; align-items: center; gap: 0.28rem;\n  padding: 0.1rem 0.45rem; border-radius: 5px; font-size: 0.7rem;\n  background: var(--well); color: var(--muted-foreground); text-decoration: none;\n}\n.badge svg { font-size: 0.78rem; }\n.badge.blocked { background: var(--destructive-soft); color: var(--destructive); font-weight: 600; }\n.badge.assignee { background: var(--primary-soft); color: var(--primary); font-weight: 500; margin-left: auto; }\n.card-meta .icon-btn.sm { color: var(--faint-foreground); }\n.card-meta .icon-btn.sm:hover { color: var(--primary); }\n.inline-link { display: flex; align-items: center; gap: 0.45rem; font-size: 0.85rem; color: var(--muted-foreground); }\n.agent-name { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--foreground); }\n.agent-name svg { color: var(--primary); }\n\n.first-lane { justify-self: center; }\n.lane-notice {\n  display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;\n  background: var(--primary-soft); padding: 0.65rem 1rem; border-radius: var(--radius);\n}\n.new-lane {\n  justify-self: start; background: transparent; color: var(--muted-foreground);\n  border: 1.5px dashed var(--border-strong);\n}\n.new-lane:hover:not(:disabled) { color: var(--primary); border-color: var(--primary); background: var(--primary-soft); filter: none; }\n\n/* --- modals --- */\n.overlay {\n  position: fixed; inset: 0; background: hsl(232 23% 8% / 0.45);\n  backdrop-filter: blur(2px);\n  display: flex; align-items: flex-start; justify-content: center;\n  padding: 3.5rem 1rem; overflow-y: auto; z-index: 10;\n}\n.modal {\n  background: var(--surface); border: 1px solid var(--border);\n  border-radius: var(--radius); padding: 1.5rem;\n  width: 100%; max-width: 34rem; display: grid; gap: 0.8rem;\n  box-shadow: var(--shadow-modal);\n  animation: modal-in 140ms ease;\n}\n@keyframes modal-in {\n  from { opacity: 0; transform: translateY(6px) scale(0.99); }\n  to { opacity: 1; transform: none; }\n}\n.modal h2 { font-size: 1.1rem; letter-spacing: -0.01em; }\n.modal form { display: grid; gap: 0.8rem; }\n.modal-head { display: flex; justify-content: space-between; align-items: start; gap: 1rem; }\n.modal .body {\n  background: var(--well); border-radius: calc(var(--radius) - 3px); padding: 0.75rem;\n  font-size: 0.85rem; white-space: pre-wrap; font-family: inherit;\n  max-height: 16rem; overflow-y: auto;\n}\n.row { display: flex; gap: 0.6rem; align-items: end; }\n.row label { flex: 1; display: grid; gap: 0.3rem; font-size: 0.78rem; color: var(--muted-foreground); font-weight: 500; }\n.check { display: flex; gap: 0.5rem; align-items: center; font-size: 0.85rem; color: var(--muted-foreground); }\n.check input { width: auto; accent-color: var(--primary); }\n/* keep fieldset in normal flow — display:grid collapses the legend to\n   min-content width and it wraps word-by-word */\nfieldset {\n  border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px);\n  padding: 0.55rem 0.85rem 0.75rem; min-width: 0;\n}\nfieldset > * + * { margin-top: 0.5rem; }\nlegend {\n  font-size: 0.78rem; color: var(--muted-foreground); font-weight: 500;\n  padding: 0 0.35rem; white-space: nowrap;\n}\n.actions { display: flex; justify-content: flex-end; gap: 0.6rem; }\n\n/* --- demo mode --- */\n.demo-pill { background: var(--yellow); color: var(--background); cursor: help; }\n.demo-invite { margin-top: 1.2rem; text-align: center; }\n.ghost-link {\n  font-size: 0.82rem; color: var(--muted-foreground); text-decoration: none;\n  border: 1px solid var(--border); border-radius: calc(var(--radius) - 3px);\n  padding: 0.32rem 0.75rem;\n}\n.ghost-link:hover { color: var(--primary); border-color: var(--border-strong); }\n.thread { display: grid; gap: 0.55rem; }\n.msg {\n  background: var(--well); border-radius: calc(var(--radius) - 3px);\n  padding: 0.6rem 0.75rem; font-size: 0.86rem; max-width: 92%;\n}\n.msg.me { background: var(--primary-soft); justify-self: end; }\n.msg .who {\n  display: flex; align-items: center; gap: 0.35rem; margin-bottom: 0.2rem;\n  font-size: 0.72rem; font-weight: 600; color: var(--muted-foreground);\n}\n.msg .who svg { color: var(--primary); }\n.explain {\n  border-left: 3px solid var(--primary); background: var(--primary-soft);\n  border-radius: 0 calc(var(--radius) - 3px) calc(var(--radius) - 3px) 0;\n  padding: 0.7rem 0.85rem; font-size: 0.84rem; color: var(--foreground);\n}\n.explain code { font-size: 0.78rem; }\n}"),
         React.createElement(BoardPage.default, { desktop })
       );
     }

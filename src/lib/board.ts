@@ -1,7 +1,5 @@
 // Board domain logic. All shared state lives on the relay:
-//   lane          = kind 30617 repo announcement; ["buzz-channel", uuid] binds
-//                   its channel (existing web-client convention); ["web", url]
-//                   optionally links GitHub
+//   lane          = kind 30617 repo announcement or a labeled open Buzz channel
 //   card          = kind 1621 git issue
 //   column        = NIP-34 status events (strict actors: author/owner/assignee;
 //                   assignee lifecycle: open=In Progress, resolved=In Review,
@@ -28,6 +26,7 @@ export interface Lane {
   channelId: string | null;
   githubUrl: string | null;
   syncAgent: string | null;
+  channelBacked?: boolean;
 }
 
 /** "https://github.com/owner/repo[...]" -> "owner/repo" */
@@ -198,10 +197,68 @@ export const cardOrder = (a: Card, b: Card) => {
 
 // --- fetching ---
 
+// Channel UUIDs give cards stable NIP-34 coordinates even after a rename.
+const channelRepoId = (id: string) => `buzzboard-${id}`;
+const desktopBoardUrl = "buzz://plugin?id=local.buzzboard&page=main";
+const channelIdPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+const githubFooter = /(?:^|\n\n)GitHub: (https:\/\/github\.com\/[\w-]+\/[\w.-]+)(?:\nSync agent: ([0-9a-f]{64}))?$/;
+
+function isOpenLane(event: SignedEvent): boolean {
+  const [type, ...labels] = tagValues(event, "t");
+  return type === "stream" && labels.includes(K.LANE_LABEL) &&
+    event.tags.some(([key]) => key === "public") &&
+    !event.tags.some(([key]) => ["private", "archived", "hidden"].includes(key));
+}
+
+function channelLanes(events: SignedEvent[], repos: Lane[]): Lane[] {
+  const occupied = new Set(repos.map(lane => `${lane.owner}:${lane.channelId}`));
+  const addresses = new Set(repos.map(lane => lane.address));
+  const creations = new Map<string, SignedEvent>();
+  const metadata: SignedEvent[] = [];
+  for (const event of events) {
+    if (event.kind === K.KIND_GROUP_METADATA) metadata.push(event);
+    if (event.kind === K.KIND_CREATE_CHANNEL && tagValue(event, "visibility") === "open" &&
+        tagValues(event, "t").includes(K.LANE_LABEL)) {
+      creations.set(`${event.pubkey}:${tagValue(event, "h")}`, event);
+    }
+  }
+  const lanes: Lane[] = [];
+  for (const event of latestPerCoord(metadata)) {
+    const channelId = tagValue(event, "d");
+    const owner = tagValue(event, "P");
+    const name = tagValue(event, "name");
+    if (!isOpenLane(event) || !name || !channelId || !channelIdPattern.test(channelId) ||
+        !owner || !/^[0-9a-f]{64}$/.test(owner)) continue;
+    const key = `${owner}:${channelId}`;
+    const repoId = channelRepoId(channelId);
+    const address = `30617:${owner}:${repoId}`;
+    if (occupied.has(key) || addresses.has(address)) continue;
+    // Only the creator's signed event may delegate status changes to an agent.
+    // Other channel admins can edit the public metadata and description.
+    const created = creations.get(key);
+    const about = tagValue(event, "about") ?? "";
+    const github = githubFooter.exec(about);
+    const original = created && githubFooter.exec(tagValue(created, "about") ?? "");
+    const syncAgent = github && original && github[1] === original[1] && github[2] === original[2]
+      ? original[2] : null;
+    lanes.push({
+      name, owner, repoId, address, channelId, channelBacked: true,
+      description: about.replace(githubFooter, ""),
+      githubUrl: github?.[1] ?? null,
+      syncAgent: syncAgent ?? null,
+    });
+    occupied.add(key);
+  }
+  return lanes;
+}
+
 export async function fetchBoard(relay: BoardRelay, myPubkey: string): Promise<BoardData> {
-  const repoEvents = latestPerCoord(
-    await relay.query([{ kinds: [K.KIND_REPO_ANNOUNCEMENT], limit: 200 }]),
-  );
+  const events = await relay.query([
+    { kinds: [K.KIND_REPO_ANNOUNCEMENT], limit: 200 },
+    { kinds: [K.KIND_GROUP_METADATA], "#t": [K.LANE_LABEL], limit: 200 },
+    { kinds: [K.KIND_CREATE_CHANNEL], "#t": [K.LANE_LABEL], limit: 200 },
+  ]);
+  const repoEvents = latestPerCoord(events.filter(ev => ev.kind === K.KIND_REPO_ANNOUNCEMENT));
   const lanes: Lane[] = repoEvents
     .flatMap((ev) => {
       const d = tagValue(ev, "d");
@@ -216,8 +273,9 @@ export async function fetchBoard(relay: BoardRelay, myPubkey: string): Promise<B
         githubUrl: tagValue(ev, "web") ?? null,
         syncAgent: tagValue(ev, "sync-agent") ?? null,
       }];
-    })
-    .sort((a, b) => a.name.localeCompare(b.name));
+    });
+  lanes.push(...channelLanes(events, lanes));
+  lanes.sort((a, b) => a.name.localeCompare(b.name));
 
   const addresses = lanes.map((l) => l.address);
   const cards = new Map<string, Card[]>(addresses.map((a) => [a, []]));
@@ -440,6 +498,52 @@ function syncInstruction(
   );
 }
 
+// Creating the labeled channel commits the lane. Subsequent setup failures
+// must close the create form so a retry cannot create a duplicate channel.
+async function createChannelLane(
+  relay: BoardRelay, channels: NonNullable<BoardRelay["laneChannels"]>,
+  name: string, description: string, githubUrl: string, agentPubkeys: string[],
+  syncAgent?: string | null, syncAgentName?: string,
+): Promise<string | void> {
+  if (!name || name.startsWith("#") || [...name].length > 120) {
+    throw new Error("Enter a lane name of 1–120 characters without a leading #.");
+  }
+  const slug = githubSlug(githubUrl);
+  if (githubUrl && (!slug || !/^[\w-]+\/[\w.-]+$/.test(slug) || !/^https:\/\/github\.com\//i.test(githubUrl))) {
+    throw new Error("Use a GitHub repository URL such as https://github.com/owner/repo.");
+  }
+  if (syncAgent && (!slug || !/^[0-9a-f]{64}$/.test(syncAgent))) {
+    throw new Error("Choose a GitHub repository and a sync agent.");
+  }
+  const footer = slug ? `GitHub: https://github.com/${slug}` : "";
+  const about = [description, footer].filter(Boolean).join("\n\n") +
+    (syncAgent ? `\nSync agent: ${syncAgent}` : "");
+  if ([...about].length > 1000) throw new Error("Shorten the channel description to fit 1,000 characters.");
+
+  const channelId = await channels.create(name, about);
+  const repoId = channelRepoId(channelId);
+  const warnings: string[] = [];
+  try {
+    await addBoardLinkToCanvas(relay, channelId, desktopBoardUrl, relay.pubkey, repoId);
+  } catch {
+    warnings.push("Use the clipboard button to add the Canvas link.");
+  }
+  const staff = new Set(agentPubkeys);
+  if (syncAgent) staff.add(syncAgent);
+  if (staff.size) {
+    try {
+      await channels.addAgents(channelId, [...staff]);
+      if (syncAgent && slug) {
+        await relay.publish(K.KIND_STREAM_MESSAGE, [["h", channelId], ["p", syncAgent]],
+          syncInstruction(syncAgentName ?? "sync-agent", name, slug, relay.pubkey, repoId));
+      }
+    } catch (error) {
+      warnings.push("Check agent setup in Buzz. " + (error instanceof Error ? error.message : String(error)));
+    }
+  }
+  if (warnings.length) return `Created “${name}”. ${warnings.join(" ")}`;
+}
+
 export async function createLane(
   relay: BoardRelay,
   name: string, description: string, githubUrl: string,
@@ -447,7 +551,12 @@ export async function createLane(
   boardOrigin?: string,
   syncAgent?: string | null,
   syncAgentName?: string,
-): Promise<void> {
+): Promise<string | void> {
+  if (relay.laneChannels) {
+    if (existingChannelId) throw new Error("Choose a new channel when creating a Builderlab swimlane.");
+    return createChannelLane(relay, relay.laneChannels, name, description, githubUrl,
+      agentPubkeys, syncAgent, syncAgentName);
+  }
   const repoId = name.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[.-]+|[-.]+$/g, "")
     .slice(0, 64) || "lane";
   let channelId = existingChannelId;
@@ -538,11 +647,11 @@ export async function addBoardLinkToCanvas(
   const current = events[0]?.content ?? "";
   const next = mergeBoardBlock(current, boardCanvasBlock(boardUrl, owner, repoId));
   if (next === current) return;
-  await relay.publish(K.KIND_CANVAS, [["h", channelId]], next);
+  await relay.publish(K.KIND_CANVAS, [["h", channelId], ["expected-revision", events[0]?.id ?? "none"]], next);
 }
 
-export const laneBoardUrl = (origin: string, lane: { repoId: string }): string =>
-  `${origin}/#lane-${lane.repoId}`;
+export const laneBoardUrl = (origin: string, lane: Pick<Lane, "repoId" | "channelBacked">): string =>
+  lane.channelBacked ? desktopBoardUrl : `${origin}/#lane-${lane.repoId}`;
 
 export async function attachChannel(
   relay: BoardRelay, lane: Lane, channelId: string,

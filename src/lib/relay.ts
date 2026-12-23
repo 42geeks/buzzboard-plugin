@@ -18,6 +18,10 @@ export function normalizeRelayUrl(url: string): string {
 
 export interface BoardRelay {
   readonly pubkey: string;
+  readonly laneChannels?: {
+    create(name: string, description: string): Promise<string>;
+    addAgents(channelId: string, pubkeys: string[]): Promise<void>;
+  };
   query(filters: Record<string, unknown>[]): Promise<SignedEvent[]>;
   publish(kind: number, tags: string[][], content: string): Promise<string>;
 }

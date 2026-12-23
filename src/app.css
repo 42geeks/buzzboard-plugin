@@ -299,6 +299,11 @@ button.sm svg { font-size: 0.8rem; }
 .agent-name { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--foreground); }
 .agent-name svg { color: var(--primary); }
 
+.first-lane { justify-self: center; }
+.lane-notice {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
+  background: var(--primary-soft); padding: 0.65rem 1rem; border-radius: var(--radius);
+}
 .new-lane {
   justify-self: start; background: transparent; color: var(--muted-foreground);
   border: 1.5px dashed var(--border-strong);

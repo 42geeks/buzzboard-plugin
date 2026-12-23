@@ -206,8 +206,9 @@ export function CardModal({ card, lane, session, agents, nameOf, onDemoThread, o
   );
 }
 
-export function NewLaneModal({ session, agents, close, refresh }: {
+export function NewLaneModal({ session, agents, close, refresh, onCreated }: {
   session: Session; agents: Agent[]; close: () => void; refresh: () => Promise<void>;
+  onCreated: (warning: string) => void;
 }) {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -219,20 +220,25 @@ export function NewLaneModal({ session, agents, close, refresh }: {
   const githubLinked = Boolean(githubSlug(githubUrl.trim() || ""));
   const syncing = githubLinked && syncEnabled && syncAgent;
   return (
-    <Overlay close={close}>
+    <Overlay close={() => { if (!busy) close(); }}>
       <h2>New swimlane</h2>
       <p className="muted">
-        Creates a channel for the lane's discussion and agent dispatch. Linking a
-        GitHub repo lets a lane agent keep GitHub issues in sync.
+        {session.builderlab
+          ? "Buzz will create an open channel with this name. The lane and its cards will be visible to the community."
+          : "Creates a channel for the lane's discussion and agent dispatch."}
       </p>
       <form onSubmit={(e) => {
         e.preventDefault();
+        if (busy || !name.trim()) return;
         // the sync agent must be in the lane channel to receive its duties
         const staffed = syncing ? new Set(staff).add(syncAgent) : staff;
-        run(() => createLane(session.relay, name.trim(), description.trim(),
-          githubUrl.trim(), [...staffed], null, window.location.origin,
-          syncing ? syncAgent : null,
-          syncing ? agents.find((a) => a.pubkey === syncAgent)?.name : undefined));
+        run(async () => {
+          const warning = await createLane(session.relay, name.trim(), description.trim(),
+            githubUrl.trim(), [...staffed], null, window.location.origin,
+            syncing ? syncAgent : null,
+            syncing ? agents.find((a) => a.pubkey === syncAgent)?.name : undefined);
+          onCreated(warning || "");
+        });
       }}>
         <input autoFocus required placeholder="Lane name" value={name}
                onChange={(e) => setName(e.target.value)} />
@@ -283,8 +289,10 @@ export function NewLaneModal({ session, agents, close, refresh }: {
         )}
         {error && <div className="error">{error}</div>}
         <div className="actions">
-          <button type="button" className="ghost" onClick={close}>Cancel</button>
-          <button type="submit" disabled={busy}>{busy ? "Creating…" : "Create lane"}</button>
+          <button type="button" className="ghost" onClick={close} disabled={busy}>Cancel</button>
+          <button type="submit" disabled={busy || !name.trim() || (githubLinked && syncEnabled && !syncAgent)}>
+            {busy ? "Creating…" : "Create lane"}
+          </button>
         </div>
       </form>
     </Overlay>
