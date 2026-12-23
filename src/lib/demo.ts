@@ -49,9 +49,12 @@ export class DemoRelay {
     return out;
   }
 
-  async submit(event: SignedEvent) {
+  readonly pubkey = demoSigner.pubkey;
+
+  async publish(kind: number, tags: string[][], content: string) {
+    const event = demoSigner.signEvent(kind, tags, content);
     this.events.push(event);
-    return {};
+    return event.id;
   }
 }
 

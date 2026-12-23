@@ -7,7 +7,7 @@
 1. 在 Buzz 侧栏选择 **All plugins → Explore plugins → Add**。
 2. 在 **Add from Git** 的 **Git or GitHub repository** 中粘贴下方的仓库地址。
 3. 在 **Branch or tag** 填写 `main`，将 **Folder** 留空，点击 **Find plugins**。
-4. 选择 **Buzzboard**，确认网络访问地址为 `https://buzz.nothropic.com`，打开 **Enable plugin**，点击 **Install plugin**。
+4. 选择 **Buzzboard**，核对下方的权限，打开 **Enable plugin**，点击 **Install plugin**。
 
 ```text
 https://github.com/42geeks/buzzboard-plugin
@@ -15,10 +15,30 @@ https://github.com/42geeks/buzzboard-plugin
 
 仓库根目录已包含 `manifest.json` 和 `plugin.js`，成员可直接安装。若侧栏里找不到 Buzzboard，请在 **All plugins** 中将它固定到侧栏。
 
-## 打开看板
+## 通过 Builderlab 登录
+
+适用于已加入 Nothropic 社区、使用 macOS 或 Linux 版 Buzz 桌面端的成员。需要启用 Buzz 内置的 Builderlab 插件，并能使用系统钥匙串。Linux 需要可用的 Secret Service。
+
+1. 在 Buzz 里切换到 `buzz.nothropic.com`，打开侧栏的 **Buzzboard**。
+2. 点击 **Sign in with Builderlab**。Buzz 会复用已有的 Builderlab 会话，首次登录时请在浏览器完成登录并返回 Buzz。
+3. Buzzboard 会核对 Builderlab 绑定的公钥与当前 Buzz 身份。若出现配对请求，确认工具名为 **Buzzboard CLI**，社区为 `buzz.nothropic.com`，再点击 **Allow**。已有匹配的 CLI 配对可以直接复用。
+
+登录后可以查看看板、创建和移动卡片、分派任务，以及向频道 Canvas 添加看板链接。新建泳道和绑定频道涉及频道或仓库管理，需要使用私钥登录。
+
+如果提示身份不匹配，请在 **Settings → Identity** 和 **Settings → Plugins → Builderlab** 检查当前账号及绑定。若 CLI 已配对到其他社区，请先在 **Settings → Security** 查看已有配对。撤销配对也会影响使用同一配对的其他 CLI 操作。
+
+## 安装和更新时的权限
+
+- **社区网络**　访问 `https://buzz.nothropic.com`，供私钥模式查询和提交事件。
+- **Builderlab 身份**　通过 Buzz 的 `bb-public` 登录服务调用 `POST /api/goose/v1/buzz/nostr-identities/current`，核对已绑定的公钥。Buzz 负责管理登录令牌和签名私钥。
+- **Buzz 内置命令行工具**　运行四个固定命令，分别查看配对、申请配对、查询看板和提交事件。配对授权允许本机 Buzz CLI 以你的社区身份读写，凭证保存在系统钥匙串中。
+
+点击看板右上角齿轮可以断开 Buzzboard 会话。Buzz 桌面端会继续保留登录状态和配对。要撤销配对，进入 **Settings → Security → Paired command-line tools**，选择对应工具并点击 **Revoke**。
+
+## 其他打开方式
 
 - **试用**　点击 **Explore the demo**，可以用示例数据体验看板。点击 **Exit demo** 返回连接页。
-- **连接社区**　在插件的 **Private key** 输入框填写自己的 Nostr 私钥（`nsec` 或 64 位十六进制），点击 **Connect**。签名在本地完成，插件通过 Buzz 向社区提交签名请求。私钥仅保存在当前页面的内存中，重新打开页面后需再次填写。
+- **私钥登录**　Windows 用户或需要管理泳道的成员可展开 **Use a private key**，填写自己的 Nostr 私钥（`nsec` 或 64 位十六进制），点击 **Connect**。签名在本地完成，私钥只保存在当前页面的内存中。
 - **共享任务**　同一社区的成员可以查看各自有权限访问的项目。看板空闲时约每 5 秒刷新一次。
 
 ## 更新

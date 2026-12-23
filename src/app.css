@@ -133,7 +133,14 @@ input::placeholder, textarea::placeholder { color: var(--faint-foreground); }
 /* --- settings --- */
 .settings { max-width: 26rem; margin: 5rem auto; padding: 0 1rem; }
 .settings h1 { letter-spacing: -0.02em; margin-bottom: 0.25rem; }
-.settings form { margin-top: 1.5rem; display: grid; gap: 1rem; }
+.settings .builderlab-login, .settings form { margin: 1.35rem 0; display: grid; gap: 0.7rem; }
+.settings .builderlab-login button { min-height: 2.65rem; font-weight: 600; }
+.settings .builderlab-login p { line-height: 1.55; }
+.settings .error { margin: 0.75rem 0; }
+.settings details { border-block: 1px solid var(--border); }
+.settings summary { padding: 0.9rem 0; font-size: 0.88rem; cursor: pointer; }
+.settings summary:hover { color: var(--primary); }
+.settings form { margin-top: 0; }
 .settings label { display: grid; gap: 0.35rem; font-size: 0.82rem; color: var(--muted-foreground); font-weight: 500; }
 
 /* --- icons, pills, icon buttons --- */

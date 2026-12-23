@@ -1,55 +1,166 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import "./app.css";
-import { Board } from "./Board";
+import { Board, type Session } from "./Board";
 import { cardOrder, fetchBoard, type BoardData } from "./lib/board";
 import type { Column } from "./lib/kinds";
 import { GearIcon, LogoIcon, UsersIcon } from "./Icons";
-import { demoSigner, getDemoRelay } from "./lib/demo";
+import { getDemoRelay } from "./lib/demo";
 import { parsePrivateKey, Signer } from "./lib/nostr";
 import { Relay, type RelayRequest } from "./lib/relay";
+import { connectBuilderlab, type Buzz } from "./lib/builderlab";
 
-type Desktop = {
+type Desktop = Buzz & {
   relayUrl: string;
   request: RelayRequest;
-  demo: boolean;
-  setDemo: (enabled: boolean) => void;
 };
 
-export default function App({ desktop }: { desktop?: Desktop }) {
-  const [relayUrl, setRelayUrl] = useState(() =>
-    desktop?.relayUrl ?? localStorage.getItem("buzzboard.relay") ?? "");
-  const [key, setKey] = useState(() => desktop ? "" : localStorage.getItem("buzzboard.key") ?? "");
-  const [editing, setEditing] = useState(!relayUrl || !key);
-  const [data, setData] = useState<BoardData | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const busyRef = useRef(false); // true while dragging or a modal is open
+export default function App({ desktop }: { desktop: Desktop }) {
+  const [session, setSession] = useState<Session | null>(null);
+  const [key, setKey] = useState("");
+  const [progress, setProgress] = useState("");
+  const [error, setError] = useState("");
+  const attempt = useRef<AbortController | null>(null);
+  const { relayUrl } = desktop;
 
-  const demo = desktop?.demo ?? new URLSearchParams(window.location.search).has("demo");
-  const request = desktop?.request;
+  useEffect(() => () => attempt.current?.abort(), []);
 
-  const session = useMemo(() => {
-    if (demo) {
-      return { signer: demoSigner, relay: getDemoRelay() as unknown as Relay, demo: true };
+  function disconnect() {
+    attempt.current?.abort();
+    attempt.current = null;
+    setSession(null);
+    setProgress("");
+    setError("");
+    setKey("");
+  }
+
+  async function signIn() {
+    if (attempt.current) return;
+    setError("");
+    setKey("");
+    const controller = new AbortController();
+    const { signal } = controller;
+    attempt.current = controller;
+    try {
+      const relay = await connectBuilderlab(desktop, relayUrl, signal, setProgress);
+      signal.throwIfAborted();
+      const onChange = () => {
+        if (!signal.aborted && !relay.current()) {
+          disconnect();
+          setError("Your Buzz identity or community changed. Sign in again.");
+        }
+      };
+      const stopIdentity = desktop.federatedIdentity.subscribe(onChange);
+      const stopRelay = desktop.relay.subscribe(onChange);
+      signal.addEventListener("abort", () => {
+        stopIdentity();
+        stopRelay();
+      }, { once: true });
+      setProgress("");
+      setSession({ relay, builderlab: true });
+      onChange();
+    } catch (err) {
+      if (signal.aborted) return;
+      disconnect();
+      setError(err instanceof Error ? err.message : "Builderlab sign-in failed. Try again.");
     }
-    if (editing || !relayUrl || !key) return null;
+  }
+
+  function connectWithKey(event: React.FormEvent) {
+    event.preventDefault();
+    if (attempt.current) return;
     try {
       const signer = new Signer(parsePrivateKey(key));
-      return { signer, relay: new Relay(relayUrl, signer, request) };
-    } catch (err) {
-      setError(String(err));
-      return null;
+      setSession({ relay: new Relay(relayUrl, signer, desktop.request) });
+      setKey("");
+      setError("");
+    } catch {
+      setError("Enter a valid nsec or 64-digit hex key.");
     }
-  }, [relayUrl, key, editing, demo, request]);
+  }
+
+  if (session) {
+    return <ConnectedBoard session={session} relayUrl={relayUrl} disconnect={disconnect} />;
+  }
+
+  return (
+    <main className="settings">
+      <div className="settings-brand"><LogoIcon /></div>
+      <h1>buzzboard</h1>
+      <p className="muted"><UsersIcon /> {new URL(relayUrl).hostname}</p>
+      <div className="builderlab-login">
+        {progress ? (
+          <>
+            <p role="status">{progress}</p>
+            <button className="ghost" onClick={disconnect}>Cancel</button>
+          </>
+        ) : (
+          <>
+            <button onClick={signIn}>Sign in with Builderlab</button>
+            <p className="muted">Use your linked Buzz identity. Buzz may ask you to pair its CLI for this community.</p>
+          </>
+        )}
+      </div>
+      {error && <div role="alert" className="error">{error}</div>}
+      <details>
+        <summary>Use a private key</summary>
+        <form onSubmit={connectWithKey}>
+          <label>
+            Private key (nsec or hex)
+            <input type="password" autoComplete="off" disabled={!!progress}
+                   value={key} onChange={(e) => setKey(e.target.value)} required />
+          </label>
+          <p className="muted">Your key stays in memory until you disconnect or leave this page.</p>
+          <button className="ghost" disabled={!!progress} type="submit">Connect</button>
+        </form>
+      </details>
+      <div className="demo-invite">
+        <button className="ghost" disabled={!!progress} onClick={() => {
+          setKey("");
+          setError("");
+          setSession({ relay: getDemoRelay(), demo: true });
+        }}>Explore the demo</button>
+      </div>
+    </main>
+  );
+}
+
+function ConnectedBoard({ session, relayUrl, disconnect }: {
+  session: Session;
+  relayUrl: string;
+  disconnect: () => void;
+}) {
+  const [data, setData] = useState<BoardData | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const reading = useRef(false);
+  const generation = useRef(0);
 
   const refresh = useCallback(async () => {
-    if (!session) return;
+    const revision = ++generation.current;
+    reading.current = true;
     try {
-      setData(await fetchBoard(session.relay, session.signer.pubkey));
-      setError(null);
+      const next = await fetchBoard(session.relay, session.relay.pubkey);
+      if (revision === generation.current) {
+        setData(next);
+        setError(null);
+      }
     } catch (err) {
-      setError(String(err));
+      if (revision === generation.current) setError(String(err));
+    } finally {
+      if (revision === generation.current) reading.current = false;
     }
   }, [session]);
+
+  useEffect(() => {
+    void refresh();
+    const timer = setInterval(() => {
+      if (!busyRef.current && !reading.current) void refresh();
+    }, 5000);
+    return () => {
+      clearInterval(timer);
+      generation.current++;
+    };
+  }, [refresh]);
 
   // instant local echo of a drag — the relay publish + refetch reconcile later
   const optimisticMove = useCallback(
@@ -69,67 +180,9 @@ export default function App({ desktop }: { desktop?: Desktop }) {
     [],
   );
 
-  useEffect(() => {
-    if (!session) return;
-    refresh();
-    const timer = setInterval(() => {
-      if (!busyRef.current) refresh();
-    }, 5000);
-    return () => clearInterval(timer);
-  }, [session, refresh]);
-
-  function saveSettings(e: React.FormEvent) {
-    e.preventDefault();
-    if (!desktop) {
-      localStorage.setItem("buzzboard.relay", relayUrl.trim());
-      localStorage.setItem("buzzboard.key", key.trim());
-    }
-    setEditing(false);
-  }
-
-  if (!session) {
-    return (
-      <main className="settings">
-        <div className="settings-brand"><LogoIcon /></div>
-        <h1>buzzboard</h1>
-        <p className="muted">
-          A kanban over your buzz community. {desktop
-            ? "Your key stays in memory until you leave this page."
-            : "Your key stays in this browser."}
-        </p>
-        <form onSubmit={saveSettings}>
-          <label>
-            Relay URL
-            <input value={relayUrl} readOnly={!!desktop} onChange={(e) => setRelayUrl(e.target.value)}
-                   placeholder="wss://relay.example.com" required />
-          </label>
-          <label>
-            Private key (nsec or hex)
-            <input type="password" autoComplete={desktop ? "off" : undefined}
-                   value={key} onChange={(e) => setKey(e.target.value)} required />
-          </label>
-          <button type="submit">Connect</button>
-        </form>
-        {error && <div className="error">{error}</div>}
-        <p className="muted demo-invite">
-          No community yet? {desktop
-            ? <button className="ghost-link" onClick={() => desktop.setDemo(true)}>Explore the demo</button>
-            : <a href="?demo">Explore the demo</a>} — fake data,
-          simulated agents, nothing leaves your browser.
-        </p>
-      </main>
-    );
-  }
-
-  const communityHost = (() => {
-    try {
-      return new URL(relayUrl.replace(/^ws(s?):\/\//, "http$1://")).hostname;
-    } catch {
-      return relayUrl;
-    }
-  })();
+  const communityHost = new URL(relayUrl).hostname;
   const myName =
-    data?.names.get(session.signer.pubkey) ?? `${session.signer.pubkey.slice(0, 8)}…`;
+    data?.names.get(session.relay.pubkey) ?? `${session.relay.pubkey.slice(0, 8)}…`;
 
   return (
     <div>
@@ -148,13 +201,12 @@ export default function App({ desktop }: { desktop?: Desktop }) {
           )}
         </div>
         <div className="topbar-right">
-          <span className="user-chip" title={session.signer.pubkey}>{myName}</span>
+          {session.builderlab && <span className="muted">Builderlab</span>}
+          <span className="user-chip" title={session.relay.pubkey}>{myName}</span>
           {session.demo ? (
-            desktop
-              ? <button className="ghost-link" onClick={() => desktop.setDemo(false)}>Exit demo</button>
-              : <a className="ghost-link" href={window.location.pathname}>Exit demo</a>
+            <button className="ghost-link" onClick={disconnect}>Exit demo</button>
           ) : (
-            <button className="icon-btn" onClick={() => setEditing(true)} title="Settings">
+            <button className="icon-btn" onClick={disconnect} title="Disconnect from Buzzboard">
               <GearIcon />
             </button>
           )}

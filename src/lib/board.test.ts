@@ -67,9 +67,12 @@ class StubRelay {
     return out;
   }
 
-  async submit(event: SignedEvent) {
+  readonly pubkey = signer.pubkey;
+
+  async publish(kind: number, tags: string[][], content: string) {
+    const event = signer.signEvent(kind, tags, content);
     this.submitted.push(event);
-    return {};
+    return event.id;
   }
 }
 
@@ -79,7 +82,7 @@ const signer = new Signer(parsePrivateKey(
 
 async function boardWith(events: SignedEvent[], me = OWNER) {
   const relay = new StubRelay(events);
-  const data = await fetchBoard(relay as never, me);
+  const data = await fetchBoard(relay, me);
   return { relay, data, cards: data.cards.get(ADDR) ?? [] };
 }
 
@@ -344,7 +347,7 @@ const tagsOf = (e: SignedEvent, name: string) =>
 describe("actions", () => {
   it("moveCard publishes the right status kind, labels, anchor tags, and a rank", async () => {
     const relay = new StubRelay();
-    await moveCard(relay as never, signer, lane, card, "in_review", { before: null, after: null });
+    await moveCard(relay, lane, card, "in_review", { before: null, after: null });
     const [e] = relay.submitted;
     expect(e.kind).toBe(1630);
     expect(tagsOf(e, "t").flat()).toContain("in-review");
@@ -356,7 +359,7 @@ describe("actions", () => {
 
   it("assignCard publishes dispatch mention then status with assignee + dispatch tags", async () => {
     const relay = new StubRelay();
-    await assignCard(relay as never, signer, lane, card, AGENT, "codey", true, "paolo");
+    await assignCard(relay, lane, card, AGENT, "codey", true, "paolo");
     expect(relay.submitted.map((e) => e.kind)).toEqual([9, 1630]);
     const [msg, status] = relay.submitted;
     expect(msg.tags).toContainEqual(["h", CHANNEL]);
@@ -369,14 +372,14 @@ describe("actions", () => {
 
   it("assignCard without a lane channel publishes only the assignee status", async () => {
     const relay = new StubRelay();
-    await assignCard(relay as never, signer, { ...lane, channelId: null }, card, AGENT, "codey", true, "paolo");
+    await assignCard(relay, { ...lane, channelId: null }, card, AGENT, "codey", true, "paolo");
     expect(relay.submitted.map((e) => e.kind)).toEqual([1630]);
     expect(relay.submitted[0].tags.some((t) => t[0] === "dispatch")).toBe(false);
   });
 
   it("createCard in a synced lane also posts a mirror request to the sync agent", async () => {
     const relay = new StubRelay();
-    await createCard(relay as never, signer, { ...lane, syncAgent: SYNC }, "New", "body", ["bug"], "syncy");
+    await createCard(relay, { ...lane, syncAgent: SYNC }, "New", "body", ["bug"], "syncy");
     expect(relay.submitted.map((e) => e.kind)).toEqual([1621, 9]);
     const [issue, msg] = relay.submitted;
     expect(issue.tags).toContainEqual(["t", "bug"]);
@@ -387,13 +390,13 @@ describe("actions", () => {
 
   it("createCard in an unsynced lane publishes only the issue", async () => {
     const relay = new StubRelay();
-    await createCard(relay as never, signer, lane, "New", "", []);
+    await createCard(relay, lane, "New", "", []);
     expect(relay.submitted.map((e) => e.kind)).toEqual([1621]);
   });
 
   it("createLane publishes channel, memberships, canvas link, announcement, sync brief", async () => {
     const relay = new StubRelay();
-    await createLane(relay as never, signer, "My Lane!", "desc",
+    await createLane(relay, "My Lane!", "desc",
       "https://github.com/acme/widgets", [AGENT], null, "http://localhost:8401", SYNC, "syncy");
     expect(relay.submitted.map((e) => e.kind)).toEqual([9007, 9000, 40100, 30617, 9]);
     const [create, member, canvas, ann, brief] = relay.submitted;
@@ -413,7 +416,7 @@ describe("actions", () => {
 
   it("attachChannel preserves existing lane bindings", async () => {
     const relay = new StubRelay();
-    await attachChannel(relay as never, signer,
+    await attachChannel(relay,
       { ...lane, syncAgent: SYNC, channelId: null }, CHANNEL);
     const [ann] = relay.submitted;
     expect(ann.kind).toBe(30617);

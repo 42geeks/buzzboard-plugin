@@ -9,15 +9,14 @@ import {
   AlertIcon, BotIcon, CheckIcon, ClipboardIcon, GithubIcon, MessageIcon, PlusIcon,
   SearchIcon, XIcon,
 } from "./Icons";
-import type { Signer } from "./lib/nostr";
-import type { Relay } from "./lib/relay";
+import type { BoardRelay } from "./lib/relay";
 import {
   CardModal, DemoThreadModal, NewCardModal, NewLaneModal, AttachChannelModal,
 } from "./Modals";
 
 export interface Session {
-  relay: Relay;
-  signer: Signer;
+  relay: BoardRelay;
+  builderlab?: boolean;
   demo?: boolean;
 }
 
@@ -111,7 +110,7 @@ export function Board({ data, session, refresh, busyRef, optimisticMove }: {
     const rank = rankBetween(before?.rank ?? "", after?.rank ?? "");
     optimisticMove(lane.address, card.id, column, rank);
     busyRef.current = true; // hold off polling until the relay has the event
-    moveCard(session.relay, session.signer, lane, card, column, { before, after })
+    moveCard(session.relay, lane, card, column, { before, after })
       .then(() => refresh())
       .catch((err) => { alert(String(err)); return refresh(); })
       .finally(() => { busyRef.current = modal.kind !== "none"; });
@@ -146,7 +145,7 @@ export function Board({ data, session, refresh, busyRef, optimisticMove }: {
         </div>
       )}
       {data.lanes.length === 0 && (
-        <p className="muted center">No lanes yet — create your first one.</p>
+        <p className="muted center">{session.builderlab ? "No lanes yet." : "No lanes yet — create your first one."}</p>
       )}
       {data.lanes.length > 0 && visibleLanes.length === 0 && (
         <p className="muted center">No lanes or cards match “{query}”.</p>
@@ -163,7 +162,7 @@ export function Board({ data, session, refresh, busyRef, optimisticMove }: {
                        rel="noreferrer" title="GitHub repository"><GithubIcon /></a>
                   )}
                   {lane.channelId && <CanvasLinkChip lane={lane} session={session} />}
-                  {!lane.channelId && lane.owner === session.signer.pubkey && (
+                  {!session.builderlab && !lane.channelId && lane.owner === session.relay.pubkey && (
                     <button className="pill warn"
                             onClick={() => setModal({ kind: "attach-channel", lane })}>
                       <AlertIcon />attach channel
@@ -259,9 +258,13 @@ export function Board({ data, session, refresh, busyRef, optimisticMove }: {
           </div>
         </section>
       ))}
-      <button className="new-lane" onClick={() => setModal({ kind: "new-lane" })}>
-        + New swimlane
-      </button>
+      {session.builderlab ? (
+        <p className="muted center">Use private key sign-in to create a swimlane or attach a channel.</p>
+      ) : (
+        <button className="new-lane" onClick={() => setModal({ kind: "new-lane" })}>
+          + New swimlane
+        </button>
+      )}
 
       {modal.kind === "card" && (
         <CardModal card={modal.card} lane={modal.lane} session={session}
@@ -303,7 +306,7 @@ function CanvasLinkChip({ lane, session }: { lane: Lane; session: Session }) {
       onClick={async () => {
         setState("busy");
         try {
-          await addBoardLinkToCanvas(session.relay, session.signer, lane.channelId!,
+          await addBoardLinkToCanvas(session.relay, lane.channelId!,
             laneBoardUrl(window.location.origin, lane), lane.owner, lane.repoId);
           setState("done");
           setTimeout(() => setState("idle"), 2000);

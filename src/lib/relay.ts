@@ -16,13 +16,23 @@ export function normalizeRelayUrl(url: string): string {
   return base;
 }
 
-export class Relay {
+export interface BoardRelay {
+  readonly pubkey: string;
+  query(filters: Record<string, unknown>[]): Promise<SignedEvent[]>;
+  publish(kind: number, tags: string[][], content: string): Promise<string>;
+}
+
+export class Relay implements BoardRelay {
   private readonly base: string;
   private readonly signer: Signer;
 
   constructor(url: string, signer: Signer, private readonly request: RelayRequest = fetch) {
     this.base = normalizeRelayUrl(url);
     this.signer = signer;
+  }
+
+  get pubkey() {
+    return this.signer.pubkey;
   }
 
   private async post(path: string, payload: unknown): Promise<Response> {
@@ -47,11 +57,14 @@ export class Relay {
     return (await resp.json()) as SignedEvent[];
   }
 
-  async submit(event: SignedEvent): Promise<unknown> {
+  async publish(kind: number, tags: string[][], content: string): Promise<string> {
+    const event = this.signer.signEvent(kind, tags, content);
     const resp = await this.post("/events", event);
     if (!resp.ok) {
       throw new Error(`publish failed (${resp.status}): ${(await resp.text()).slice(0, 300)}`);
     }
-    return resp.json().catch(() => ({}));
+    const receipt = await resp.json().catch(() => null);
+    if (receipt?.accepted === false) throw new Error(receipt.message || "Publication rejected");
+    return event.id;
   }
 }

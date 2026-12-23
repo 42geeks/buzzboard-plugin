@@ -67,10 +67,10 @@ export function NewCardModal({ lane, session, syncAgentName, spinFrom, close, re
           parsed.push("triage");
         }
         run(async () => {
-          await createCard(session.relay, session.signer, lane, subject.trim(), body,
+          await createCard(session.relay, lane, subject.trim(), body,
             parsed, syncAgentName);
           if (spinFrom && closeOriginal) {
-            await moveCard(session.relay, session.signer, lane, spinFrom, "closed",
+            await moveCard(session.relay, lane, spinFrom, "closed",
               { before: null, after: null });
           }
         });
@@ -160,7 +160,7 @@ export function CardModal({ card, lane, session, agents, nameOf, onDemoThread, o
           </select>
         </label>
         <button disabled={busy || column === card.column}
-                onClick={() => run(() => moveCard(session.relay, session.signer, lane, card,
+                onClick={() => run(() => moveCard(session.relay, lane, card,
                   column, { before: null, after: null }))}>
           Move
         </button>
@@ -189,9 +189,9 @@ export function CardModal({ card, lane, session, agents, nameOf, onDemoThread, o
           </select>
         </label>
         <button disabled={busy}
-                onClick={() => run(() => assignCard(session.relay, session.signer, lane, card,
+                onClick={() => run(() => assignCard(session.relay, lane, card,
                   assignee, nameOf(assignee), dispatch && canDispatch,
-                  nameOf(session.signer.pubkey) || session.signer.pubkey.slice(0, 8)))}>
+                  nameOf(session.relay.pubkey) || session.relay.pubkey.slice(0, 8)))}>
           Assign
         </button>
       </div>
@@ -229,7 +229,7 @@ export function NewLaneModal({ session, agents, close, refresh }: {
         e.preventDefault();
         // the sync agent must be in the lane channel to receive its duties
         const staffed = syncing ? new Set(staff).add(syncAgent) : staff;
-        run(() => createLane(session.relay, session.signer, name.trim(), description.trim(),
+        run(() => createLane(session.relay, name.trim(), description.trim(),
           githubUrl.trim(), [...staffed], null, window.location.origin,
           syncing ? syncAgent : null,
           syncing ? agents.find((a) => a.pubkey === syncAgent)?.name : undefined));
@@ -334,7 +334,7 @@ export function AttachChannelModal({ lane, session, close, refresh }: {
   const [choice, setChoice] = useState("");
   const { busy, error, run } = useAction(close, refresh);
   useEffect(() => {
-    fetchMyChannels(session.relay, session.signer.pubkey)
+    fetchMyChannels(session.relay, session.relay.pubkey)
       .then(setChannels)
       .catch(() => setChannels([]));
   }, [session]);
@@ -355,8 +355,8 @@ export function AttachChannelModal({ lane, session, close, refresh }: {
         <button className="ghost" onClick={close}>Cancel</button>
         <button disabled={busy || !choice}
                 onClick={() => run(async () => {
-                  await attachChannel(session.relay, session.signer, lane, choice);
-                  await addBoardLinkToCanvas(session.relay, session.signer, choice,
+                  await attachChannel(session.relay, lane, choice);
+                  await addBoardLinkToCanvas(session.relay, choice,
                     laneBoardUrl(window.location.origin, lane), lane.owner, lane.repoId);
                 })}>
           Attach

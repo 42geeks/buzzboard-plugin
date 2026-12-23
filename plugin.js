@@ -1,5 +1,5 @@
 
-export const inject = ["react", "pages", "host"];
+export const inject = ["react", "pages", "host", "relay", "federatedIdentity"];
 export function apply(ctx) {
   const React = ctx.react;
   var BoardPage = (() => {
@@ -316,30 +316,29 @@ export function apply(ctx) {
     const tags = [["e", card.id, "", "root"], ["a", lane.address], ["p", lane.owner]];
     return tags.concat(extra);
   }
-  async function createCard(relay, signer, lane, subject, body, labels, syncAgentName) {
+  async function createCard(relay, lane, subject, body, labels, syncAgentName) {
     const tags = [["a", lane.address], ["p", lane.owner], ["subject", subject]];
     for (const label of labels) tags.push(["t", label]);
-    const issue = signer.signEvent(KIND_GIT_ISSUE, tags, body);
-    await relay.submit(issue);
+    const issueId = await relay.publish(KIND_GIT_ISSUE, tags, body);
     const slug = lane.githubUrl ? githubSlug(lane.githubUrl) : null;
     if (lane.syncAgent && lane.channelId && slug) {
-      const content = `@${syncAgentName ?? "sync-agent"} new card in ${lane.name}: **${subject}** (issue \`${issue.id}\`).
-Mirror it to GitHub (\`${slug}\`): read it with \`buzz issues get --event ${issue.id}\`, create the matching GitHub issue with \`gh issue create -R ${slug}\` and include \`buzz:${issue.id}\` in the GitHub issue body, then record the cross-link with \`buzz issues status --issue ${issue.id} --status open --content "GitHub: <github-issue-url>"\`. Skip if a GitHub issue containing that marker already exists.`;
-      await relay.submit(signer.signEvent(
+      const content = `@${syncAgentName ?? "sync-agent"} new card in ${lane.name}: **${subject}** (issue \`${issueId}\`).
+Mirror it to GitHub (\`${slug}\`): read it with \`buzz issues get --event ${issueId}\`, create the matching GitHub issue with \`gh issue create -R ${slug}\` and include \`buzz:${issueId}\` in the GitHub issue body, then record the cross-link with \`buzz issues status --issue ${issueId} --status open --content "GitHub: <github-issue-url>"\`. Skip if a GitHub issue containing that marker already exists.`;
+      await relay.publish(
         KIND_STREAM_MESSAGE,
         [["h", lane.channelId], ["p", lane.syncAgent]],
         content
-      ));
+      );
     }
   }
-  async function moveCard(relay, signer, lane, card, column, neighbors) {
+  async function moveCard(relay, lane, card, column, neighbors) {
     const { kind, labels } = COLUMN_TO_STATUS[column];
     const rank = rankBetween(neighbors.before?.rank ?? "", neighbors.after?.rank ?? "");
     const extra = labels.map((l) => ["t", l]);
     extra.push(["rank", rank]);
-    await relay.submit(signer.signEvent(kind, statusTags(card, lane, extra), ""));
+    await relay.publish(kind, statusTags(card, lane, extra), "");
   }
-  async function assignCard(relay, signer, lane, card, assignee, agentName, dispatch, myName) {
+  async function assignCard(relay, lane, card, assignee, agentName, dispatch, myName) {
     const extra = [["assignee", assignee]];
     if (assignee && dispatch && lane.channelId) {
       const content = `@${agentName} you've been assigned: **${card.subject}**
@@ -347,17 +346,16 @@ Mirror it to GitHub (\`${slug}\`): read it with \`buzz issues get --event ${issu
 - repo: \`${lane.address}\`
 
 Read it with \`buzz issues get --event ${card.id}\`. When you start, run \`buzz issues status --issue ${card.id} --status open\` (the board moves the card to In Progress) and reply in this thread with progress. When you're done, set \`--status resolved\` \u2014 the board moves the card to In Review for human sign-off; don't close it yourself. If you're blocked, set \`--status draft\` \u2014 the card is flagged as blocked for human review \u2014 and explain in this thread what you need. (assigned by ${myName})`;
-      const msg = signer.signEvent(
+      const messageId = await relay.publish(
         KIND_STREAM_MESSAGE,
         [["h", lane.channelId], ["p", assignee]],
         content
       );
-      await relay.submit(msg);
-      extra.push(["dispatch", msg.id, lane.channelId]);
+      extra.push(["dispatch", messageId, lane.channelId]);
     }
     const { kind, labels } = COLUMN_TO_STATUS[card.column];
     const tags = statusTags(card, lane, labels.map((l) => ["t", l]).concat(extra));
-    await relay.submit(signer.signEvent(kind, tags, ""));
+    await relay.publish(kind, tags, "");
   }
   function syncInstruction(agentName, laneName, slug, repoOwner2, repoId) {
     return `@${agentName} you are the **GitHub sync agent** for the "${laneName}" lane (buzz repo \`30617:${repoOwner2}:${repoId}\` \u2194 GitHub \`${slug}\`). Your standing duties:
@@ -369,30 +367,29 @@ Read it with \`buzz issues get --event ${card.id}\`. When you start, run \`buzz 
 
 Match strictly by the \`buzz:<issue-id>\` markers and "GitHub: <url>" cross-links \u2014 never create a mirror twice. Reply in this thread with a short report after each sync pass.`;
   }
-  async function createLane(relay, signer, name, description, githubUrl, agentPubkeys, existingChannelId, boardOrigin, syncAgent, syncAgentName) {
+  async function createLane(relay, name, description, githubUrl, agentPubkeys, existingChannelId, boardOrigin, syncAgent, syncAgentName) {
     const repoId = name.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[.-]+|[-.]+$/g, "").slice(0, 64) || "lane";
     let channelId = existingChannelId;
     if (!channelId) {
       channelId = crypto.randomUUID();
-      await relay.submit(signer.signEvent(
+      await relay.publish(
         KIND_CREATE_CHANNEL,
         [["h", channelId], ["name", name], ["about", `buzzboard lane: ${name}`]],
         ""
-      ));
+      );
       for (const pk of agentPubkeys) {
-        await relay.submit(signer.signEvent(
+        await relay.publish(
           KIND_ADD_MEMBER,
           [["h", channelId], ["p", pk], ["role", "bot"]],
           ""
-        ));
+        );
       }
       if (boardOrigin) {
         await addBoardLinkToCanvas(
           relay,
-          signer,
           channelId,
           laneBoardUrl(boardOrigin, { repoId }),
-          signer.pubkey,
+          relay.pubkey,
           repoId
         );
       }
@@ -405,19 +402,19 @@ Match strictly by the \`buzz:<issue-id>\` markers and "GitHub: <url>" cross-link
       tags.push(["clone", `${githubUrl.replace(/\/+$/, "")}.git`]);
     }
     if (syncAgent && slug) tags.push(["sync-agent", syncAgent]);
-    await relay.submit(signer.signEvent(KIND_REPO_ANNOUNCEMENT, tags, ""));
+    await relay.publish(KIND_REPO_ANNOUNCEMENT, tags, "");
     if (syncAgent && slug) {
-      await relay.submit(signer.signEvent(
+      await relay.publish(
         KIND_STREAM_MESSAGE,
         [["h", channelId], ["p", syncAgent]],
         syncInstruction(
           syncAgentName ?? "sync-agent",
           name,
           slug,
-          signer.pubkey,
+          relay.pubkey,
           repoId
         )
-      ));
+      );
     }
   }
   var BLOCK_START = "<!-- buzzboard -->";
@@ -448,22 +445,22 @@ ${block}
 ` : `${block}
 `;
   }
-  async function addBoardLinkToCanvas(relay, signer, channelId, boardUrl, owner, repoId) {
+  async function addBoardLinkToCanvas(relay, channelId, boardUrl, owner, repoId) {
     const events = await relay.query([
       { kinds: [KIND_CANVAS], "#h": [channelId], limit: 1 }
     ]);
     const current = events[0]?.content ?? "";
     const next = mergeBoardBlock(current, boardCanvasBlock(boardUrl, owner, repoId));
     if (next === current) return;
-    await relay.submit(signer.signEvent(KIND_CANVAS, [["h", channelId]], next));
+    await relay.publish(KIND_CANVAS, [["h", channelId]], next);
   }
   var laneBoardUrl = (origin, lane) => `${origin}/#lane-${lane.repoId}`;
-  async function attachChannel(relay, signer, lane, channelId) {
+  async function attachChannel(relay, lane, channelId) {
     const tags = [["d", lane.repoId], ["name", lane.name], ["buzz-channel", channelId]];
     if (lane.description) tags.push(["description", lane.description]);
     if (lane.githubUrl) tags.push(["web", lane.githubUrl]);
     if (lane.syncAgent) tags.push(["sync-agent", lane.syncAgent]);
-    await relay.submit(signer.signEvent(KIND_REPO_ANNOUNCEMENT, tags, ""));
+    await relay.publish(KIND_REPO_ANNOUNCEMENT, tags, "");
   }
   async function fetchMyChannels(relay, myPubkey) {
     const memberships = await relay.query([
@@ -511,7 +508,7 @@ ${block}
   function useAction(close, refresh) {
     const [busy, setBusy] = (0, import_react.useState)(false);
     const [error, setError] = (0, import_react.useState)(null);
-    const run = async (fn) => {
+    const run2 = async (fn) => {
       setBusy(true);
       setError(null);
       try {
@@ -523,7 +520,7 @@ ${block}
         setBusy(false);
       }
     };
-    return { busy, error, run };
+    return { busy, error, run: run2 };
   }
   function NewCardModal({ lane, session, syncAgentName, spinFrom, close, refresh }) {
     const [subject, setSubject] = (0, import_react.useState)(spinFrom ? `Follow-up: ${spinFrom.subject}` : "");
@@ -536,17 +533,16 @@ What's needed:
     const [labels, setLabels] = (0, import_react.useState)("");
     const [needsTriage, setNeedsTriage] = (0, import_react.useState)(Boolean(spinFrom));
     const [closeOriginal, setCloseOriginal] = (0, import_react.useState)(Boolean(spinFrom));
-    const { busy, error, run } = useAction(close, refresh);
+    const { busy, error, run: run2 } = useAction(close, refresh);
     return /* @__PURE__ */ React.createElement(Overlay, { close }, /* @__PURE__ */ React.createElement("h2", null, spinFrom ? "Spin off a new ticket" : `New card in ${lane.name}`), spinFrom && /* @__PURE__ */ React.createElement("p", { className: "muted" }, "Cards are immutable \u2014 a sharper ticket replaces editing. The original stays linked via its id in the description."), lane.syncAgent && /* @__PURE__ */ React.createElement("p", { className: "muted" }, "This lane is GitHub-synced \u2014 the sync agent will be asked to mirror the card."), /* @__PURE__ */ React.createElement("form", { onSubmit: (e) => {
       e.preventDefault();
       const parsed = labels.split(",").map((l) => l.trim()).filter(Boolean);
       if (needsTriage && !parsed.some((l) => l.toLowerCase() === "triage")) {
         parsed.push("triage");
       }
-      run(async () => {
+      run2(async () => {
         await createCard(
           session.relay,
-          session.signer,
           lane,
           subject.trim(),
           body,
@@ -556,7 +552,6 @@ What's needed:
         if (spinFrom && closeOriginal) {
           await moveCard(
             session.relay,
-            session.signer,
             lane,
             spinFrom,
             "closed",
@@ -608,7 +603,7 @@ What's needed:
     const [column, setColumn] = (0, import_react.useState)(card.column);
     const [assignee, setAssignee] = (0, import_react.useState)(card.assignee ?? "");
     const [dispatch, setDispatch] = (0, import_react.useState)(true);
-    const { busy, error, run } = useAction(close, refresh);
+    const { busy, error, run: run2 } = useAction(close, refresh);
     const canDispatch = Boolean(lane.channelId);
     return /* @__PURE__ */ React.createElement(Overlay, { close }, /* @__PURE__ */ React.createElement("div", { className: "modal-head" }, /* @__PURE__ */ React.createElement("h2", null, card.subject), /* @__PURE__ */ React.createElement("button", { className: "icon-btn", onClick: close, title: "Close" }, /* @__PURE__ */ React.createElement(XIcon, null))), /* @__PURE__ */ React.createElement("p", { className: "muted mono" }, card.id.slice(0, 16), "\u2026 \xB7 ", lane.name, " \xB7 by ", nameOf(card.author)), card.blocked && /* @__PURE__ */ React.createElement("div", { className: "notice" }, /* @__PURE__ */ React.createElement("strong", null, "\u26A0 The agent is blocked"), " and needs your input.", " ", card.threadLink && /* @__PURE__ */ React.createElement(React.Fragment, null, "Read its report and reply in", " ", onDemoThread ? /* @__PURE__ */ React.createElement("a", { href: "#thread", onClick: (e) => {
       e.preventDefault();
@@ -623,9 +618,8 @@ What's needed:
       "button",
       {
         disabled: busy || column === card.column,
-        onClick: () => run(() => moveCard(
+        onClick: () => run2(() => moveCard(
           session.relay,
-          session.signer,
           lane,
           card,
           column,
@@ -640,15 +634,14 @@ What's needed:
       "button",
       {
         disabled: busy,
-        onClick: () => run(() => assignCard(
+        onClick: () => run2(() => assignCard(
           session.relay,
-          session.signer,
           lane,
           card,
           assignee,
           nameOf(assignee),
           dispatch && canDispatch,
-          nameOf(session.signer.pubkey) || session.signer.pubkey.slice(0, 8)
+          nameOf(session.relay.pubkey) || session.relay.pubkey.slice(0, 8)
         ))
       },
       "Assign"
@@ -669,15 +662,14 @@ What's needed:
     const [staff, setStaff] = (0, import_react.useState)(/* @__PURE__ */ new Set());
     const [syncEnabled, setSyncEnabled] = (0, import_react.useState)(false);
     const [syncAgent, setSyncAgent] = (0, import_react.useState)("");
-    const { busy, error, run } = useAction(close, refresh);
+    const { busy, error, run: run2 } = useAction(close, refresh);
     const githubLinked = Boolean(githubSlug(githubUrl.trim() || ""));
     const syncing = githubLinked && syncEnabled && syncAgent;
     return /* @__PURE__ */ React.createElement(Overlay, { close }, /* @__PURE__ */ React.createElement("h2", null, "New swimlane"), /* @__PURE__ */ React.createElement("p", { className: "muted" }, "Creates a channel for the lane's discussion and agent dispatch. Linking a GitHub repo lets a lane agent keep GitHub issues in sync."), /* @__PURE__ */ React.createElement("form", { onSubmit: (e) => {
       e.preventDefault();
       const staffed = syncing ? new Set(staff).add(syncAgent) : staff;
-      run(() => createLane(
+      run2(() => createLane(
         session.relay,
-        session.signer,
         name.trim(),
         description.trim(),
         githubUrl.trim(),
@@ -738,19 +730,18 @@ What's needed:
   function AttachChannelModal({ lane, session, close, refresh }) {
     const [channels, setChannels] = (0, import_react.useState)(null);
     const [choice, setChoice] = (0, import_react.useState)("");
-    const { busy, error, run } = useAction(close, refresh);
+    const { busy, error, run: run2 } = useAction(close, refresh);
     (0, import_react.useEffect)(() => {
-      fetchMyChannels(session.relay, session.signer.pubkey).then(setChannels).catch(() => setChannels([]));
+      fetchMyChannels(session.relay, session.relay.pubkey).then(setChannels).catch(() => setChannels([]));
     }, [session]);
     return /* @__PURE__ */ React.createElement(Overlay, { close }, /* @__PURE__ */ React.createElement("h2", null, "Attach a channel to ", lane.name), /* @__PURE__ */ React.createElement("p", { className: "muted" }, "Dispatch messages and agent threads for this lane will live in the chosen channel."), channels === null ? /* @__PURE__ */ React.createElement("p", { className: "muted" }, "Loading channels\u2026") : /* @__PURE__ */ React.createElement("select", { value: choice, onChange: (e) => setChoice(e.target.value) }, /* @__PURE__ */ React.createElement("option", { value: "" }, "\u2014 pick a channel \u2014"), channels.map((c) => /* @__PURE__ */ React.createElement("option", { key: c.uuid, value: c.uuid }, "#", c.name))), error && /* @__PURE__ */ React.createElement("div", { className: "error" }, error), /* @__PURE__ */ React.createElement("div", { className: "actions" }, /* @__PURE__ */ React.createElement("button", { className: "ghost", onClick: close }, "Cancel"), /* @__PURE__ */ React.createElement(
       "button",
       {
         disabled: busy || !choice,
-        onClick: () => run(async () => {
-          await attachChannel(session.relay, session.signer, lane, choice);
+        onClick: () => run2(async () => {
+          await attachChannel(session.relay, lane, choice);
           await addBoardLinkToCanvas(
             session.relay,
-            session.signer,
             choice,
             laneBoardUrl("https://oloapiu.github.io/buzzboard", lane),
             lane.owner,
@@ -833,7 +824,7 @@ What's needed:
       const rank = rankBetween(before?.rank ?? "", after?.rank ?? "");
       optimisticMove(lane.address, card.id, column, rank);
       busyRef.current = true;
-      moveCard(session.relay, session.signer, lane, card, column, { before, after }).then(() => refresh()).catch((err) => {
+      moveCard(session.relay, lane, card, column, { before, after }).then(() => refresh()).catch((err) => {
         alert(String(err));
         return refresh();
       }).finally(() => {
@@ -849,7 +840,7 @@ What's needed:
         placeholder: "Filter lanes and cards\u2026",
         "aria-label": "Filter swimlanes"
       }
-    ), query ? /* @__PURE__ */ React.createElement("button", { className: "icon-btn sm", title: "Clear", onClick: () => setQuery("") }, /* @__PURE__ */ React.createElement(XIcon, null)) : /* @__PURE__ */ React.createElement("kbd", { title: "Press / to search" }, "/")), q && /* @__PURE__ */ React.createElement("span", { className: "muted" }, visibleLanes.length, " of ", data.lanes.length, " lanes")), data.lanes.length === 0 && /* @__PURE__ */ React.createElement("p", { className: "muted center" }, "No lanes yet \u2014 create your first one."), data.lanes.length > 0 && visibleLanes.length === 0 && /* @__PURE__ */ React.createElement("p", { className: "muted center" }, "No lanes or cards match \u201C", query, "\u201D."), visibleLanes.map((lane) => /* @__PURE__ */ React.createElement("section", { key: lane.address, className: "lane", id: `lane-${lane.repoId}` }, /* @__PURE__ */ React.createElement("div", { className: "lane-head" }, /* @__PURE__ */ React.createElement("div", { className: "lane-info" }, /* @__PURE__ */ React.createElement("div", { className: "lane-title-row" }, /* @__PURE__ */ React.createElement("h2", { className: "lane-name" }, lane.name), /* @__PURE__ */ React.createElement("div", { className: "lane-actions" }, lane.githubUrl && /* @__PURE__ */ React.createElement(
+    ), query ? /* @__PURE__ */ React.createElement("button", { className: "icon-btn sm", title: "Clear", onClick: () => setQuery("") }, /* @__PURE__ */ React.createElement(XIcon, null)) : /* @__PURE__ */ React.createElement("kbd", { title: "Press / to search" }, "/")), q && /* @__PURE__ */ React.createElement("span", { className: "muted" }, visibleLanes.length, " of ", data.lanes.length, " lanes")), data.lanes.length === 0 && /* @__PURE__ */ React.createElement("p", { className: "muted center" }, session.builderlab ? "No lanes yet." : "No lanes yet \u2014 create your first one."), data.lanes.length > 0 && visibleLanes.length === 0 && /* @__PURE__ */ React.createElement("p", { className: "muted center" }, "No lanes or cards match \u201C", query, "\u201D."), visibleLanes.map((lane) => /* @__PURE__ */ React.createElement("section", { key: lane.address, className: "lane", id: `lane-${lane.repoId}` }, /* @__PURE__ */ React.createElement("div", { className: "lane-head" }, /* @__PURE__ */ React.createElement("div", { className: "lane-info" }, /* @__PURE__ */ React.createElement("div", { className: "lane-title-row" }, /* @__PURE__ */ React.createElement("h2", { className: "lane-name" }, lane.name), /* @__PURE__ */ React.createElement("div", { className: "lane-actions" }, lane.githubUrl && /* @__PURE__ */ React.createElement(
       "a",
       {
         className: "icon-btn sm",
@@ -859,7 +850,7 @@ What's needed:
         title: "GitHub repository"
       },
       /* @__PURE__ */ React.createElement(GithubIcon, null)
-    ), lane.channelId && /* @__PURE__ */ React.createElement(CanvasLinkChip, { lane, session }), !lane.channelId && lane.owner === session.signer.pubkey && /* @__PURE__ */ React.createElement(
+    ), lane.channelId && /* @__PURE__ */ React.createElement(CanvasLinkChip, { lane, session }), !session.builderlab && !lane.channelId && lane.owner === session.relay.pubkey && /* @__PURE__ */ React.createElement(
       "button",
       {
         className: "pill warn",
@@ -940,7 +931,7 @@ What's needed:
           ), card.assignee && /* @__PURE__ */ React.createElement("span", { className: "badge assignee", title: card.assignee }, /* @__PURE__ */ React.createElement(BotIcon, null), nameOf(card.assignee)))
         ))
       ));
-    })))), /* @__PURE__ */ React.createElement("button", { className: "new-lane", onClick: () => setModal({ kind: "new-lane" }) }, "+ New swimlane"), modal.kind === "card" && /* @__PURE__ */ React.createElement(
+    })))), session.builderlab ? /* @__PURE__ */ React.createElement("p", { className: "muted center" }, "Use private key sign-in to create a swimlane or attach a channel.") : /* @__PURE__ */ React.createElement("button", { className: "new-lane", onClick: () => setModal({ kind: "new-lane" }) }, "+ New swimlane"), modal.kind === "card" && /* @__PURE__ */ React.createElement(
       CardModal,
       {
         card: modal.card,
@@ -1001,7 +992,6 @@ What's needed:
           try {
             await addBoardLinkToCanvas(
               session.relay,
-              session.signer,
               lane.channelId,
               laneBoardUrl("https://oloapiu.github.io/buzzboard", lane),
               lane.owner,
@@ -3272,9 +3262,11 @@ What's needed:
       }
       return out;
     }
-    async submit(event) {
+    pubkey = demoSigner.pubkey;
+    async publish(kind, tags, content) {
+      const event = demoSigner.signEvent(kind, tags, content);
       this.events.push(event);
-      return {};
+      return event.id;
     }
   };
   function buildDemoEvents(now) {
@@ -3478,6 +3470,9 @@ What's needed:
     }
     base;
     signer;
+    get pubkey() {
+      return this.signer.pubkey;
+    }
     async post(path, payload) {
       const url = `${this.base}${path}`;
       const body = JSON.stringify(payload);
@@ -3498,47 +3493,314 @@ What's needed:
       }
       return await resp.json();
     }
-    async submit(event) {
+    async publish(kind, tags, content) {
+      const event = this.signer.signEvent(kind, tags, content);
       const resp = await this.post("/events", event);
       if (!resp.ok) {
         throw new Error(`publish failed (${resp.status}): ${(await resp.text()).slice(0, 300)}`);
       }
-      return resp.json().catch(() => ({}));
+      const receipt = await resp.json().catch(() => null);
+      if (receipt?.accepted === false) throw new Error(receipt.message || "Publication rejected");
+      return event.id;
     }
   };
 
+  // src/lib/builderlab.ts
+  var identityPath = "/api/goose/v1/buzz/nostr-identities/current";
+  var hexId = /^[0-9a-f]{64}$/;
+  var allowedWrites = [KIND_GIT_ISSUE, KIND_STREAM_MESSAGE, KIND_CANVAS, ...STATUS_KINDS];
+  var changed = "Your Buzz identity or community changed. Sign in again.";
+  async function signIn(identity, signal) {
+    const previous = identity.snapshot().revision;
+    const cancel = () => {
+      if (identity.snapshot().status === "signing-in") void identity.cancelSignIn?.().catch(() => {
+      });
+    };
+    signal.addEventListener("abort", cancel, { once: true });
+    let result;
+    try {
+      result = await identity.signIn();
+    } finally {
+      signal.removeEventListener("abort", cancel);
+    }
+    signal.throwIfAborted();
+    if (result.status !== "signed-in") throw new Error("Builderlab sign-in canceled or expired. Try again.");
+    if (identity.snapshot().revision === result.revision) return;
+    await new Promise((resolve, reject) => {
+      function check() {
+        const now = identity.snapshot();
+        if (!signal.aborted && now.revision !== result.revision && (now.status === "signing-in" || now.revision === previous)) return;
+        clearTimeout(timeout);
+        stop();
+        signal.removeEventListener("abort", check);
+        if (!signal.aborted && now.status === "signed-in" && now.revision === result.revision) resolve();
+        else reject(new Error(changed));
+      }
+      const stop = identity.subscribe(check);
+      const timeout = setTimeout(() => {
+        stop();
+        signal.removeEventListener("abort", check);
+        reject(new Error("Buzz is still syncing your sign-in. Try again."));
+      }, 1e4);
+      signal.addEventListener("abort", check, { once: true });
+      check();
+    });
+  }
+  async function run(buzz, operation, signal, input) {
+    signal.throwIfAborted();
+    let output = "";
+    const process = await buzz.host.spawn(operation, {
+      onStdout(chunk) {
+        output += chunk;
+      }
+    });
+    const stop = () => void process.kill().catch(() => {
+    });
+    signal.addEventListener("abort", stop, { once: true });
+    const timeout = setTimeout(stop, operation === "pair" ? 13e4 : 3e4);
+    try {
+      signal.throwIfAborted();
+      if (input !== void 0) await process.end(JSON.stringify(input));
+      const status = await process.exited;
+      signal.throwIfAborted();
+      if (status !== 0) {
+        if (operation === "pair") throw new Error("Pairing canceled or expired. Try again in Buzz.");
+        if (operation === "pairings") throw new Error("Could not check CLI pairings. Use Buzz Desktop on macOS or Linux with an available keychain.");
+        if (operation === "publish") throw new Error("Could not confirm the change. Refresh before retrying.");
+        throw new Error("Buzz could not read the community. Check your connection and desktop pairing.");
+      }
+      return JSON.parse(output);
+    } catch (error) {
+      stop();
+      if (error instanceof SyntaxError) throw new Error("Unexpected response from the Buzz CLI.");
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+      signal.removeEventListener("abort", stop);
+    }
+  }
+  function matchesRelay(origin, relayUrl) {
+    return origin?.replace(/^wss:/, "https:").replace(/\/$/, "") === relayUrl;
+  }
+  async function connectBuilderlab(buzz, relayUrl, signal, progress) {
+    signal.throwIfAborted();
+    const identity = buzz.federatedIdentity;
+    const initial = identity?.snapshot();
+    if (!initial || initial.authority?.id !== "bb-public" || initial.authority.identityOrigin !== "https://app.builderlab.xyz" || initial.authority.apiBasePath !== "/api/goose/" || !buzz.host.spawn) {
+      throw new Error("Open Buzz Desktop with Builderlab enabled, or use a private key.");
+    }
+    const { origin, viewer } = buzz.relay.snapshot();
+    if (!matchesRelay(origin, relayUrl) || !viewer || !hexId.test(viewer)) {
+      throw new Error("Open the Nothropic community in Buzz, then try again.");
+    }
+    if (initial.status === "signing-in" || initial.status === "restoring") {
+      throw new Error("Wait for Buzz to finish signing in, then try again.");
+    }
+    if (initial.status !== "signed-in") {
+      progress("Finish signing in to Builderlab in your browser\u2026");
+      await signIn(identity, signal);
+    }
+    signal.throwIfAborted();
+    const snapshot = identity.snapshot();
+    if (snapshot.status !== "signed-in" || snapshot.authority?.id !== initial.authority.id) {
+      throw new Error("Builderlab sign-in canceled or expired. Try again.");
+    }
+    function current() {
+      const now = identity.snapshot();
+      const active = buzz.relay.snapshot();
+      return !signal.aborted && now.status === "signed-in" && now.revision === snapshot.revision && active.viewer === viewer && matchesRelay(active.origin, relayUrl);
+    }
+    function check() {
+      signal.throwIfAborted();
+      if (!current()) throw new Error(changed);
+    }
+    async function verifyAccount(retries = 0) {
+      check();
+      const response = await identity.request({
+        method: "POST",
+        path: identityPath,
+        headers: { Origin: "https://app.builderlab.xyz", "Content-Type": "application/json" },
+        body: "{}"
+      });
+      check();
+      let result;
+      try {
+        result = JSON.parse(response.body);
+      } catch {
+        throw new Error("Unexpected response from Builderlab. Try again.");
+      }
+      if (retries > 0 && (result?.error?.setup_needed || response.status === 200 && !result?.identity && !result?.error)) {
+        await new Promise((resolve) => setTimeout(resolve, 1e3));
+        return verifyAccount(retries - 1);
+      }
+      if (result?.error?.setup_needed) throw new Error("Connect your Buzz identity in Builderlab settings first.");
+      if (response.status !== 200 || result?.error) {
+        throw new Error("Check your Builderlab sign-in in Buzz settings and retry.");
+      }
+      const bound = result?.identity?.pubkey_hex;
+      if (typeof bound !== "string" || bound.toLowerCase() !== viewer) {
+        throw new Error("Link this Buzz identity to your Builderlab account in Buzz settings, then try again.");
+      }
+    }
+    async function paired() {
+      check();
+      const rows = await run(buzz, "pairings", signal);
+      check();
+      if (!Array.isArray(rows) || rows.some((row) => !Array.isArray(row?.relays) || !["accepted", "not accepted", "not running"].includes(row.status))) {
+        throw new Error("Buzz could not verify the existing CLI pairing. Try again in a moment.");
+      }
+      const active = rows.filter((row) => row.status === "accepted");
+      const matching = active.filter((row) => row.relays.some((url) => matchesRelay(url, relayUrl)));
+      if (matching.some((row) => row.pubkey !== viewer)) {
+        throw new Error("Another Buzz identity is paired for Nothropic. Check the CLI pairing in Buzz.");
+      }
+      if (matching.length === 0 && active.length) {
+        throw new Error("Your Buzz CLI is paired to another community. Review the pairing in Buzz before switching.");
+      }
+      return matching.length > 0;
+    }
+    progress("Checking your Buzz identity\u2026");
+    await verifyAccount(initial.status === "signed-in" ? 0 : 4);
+    if (!await paired()) {
+      progress("Approve the Buzzboard CLI pairing in Buzz to continue\u2026");
+      await run(buzz, "pair", signal);
+      if (!await paired()) throw new Error("Buzz could not confirm the pairing. Try again.");
+      await verifyAccount();
+    }
+    return {
+      pubkey: viewer,
+      current,
+      async query(filters) {
+        check();
+        const events = await run(buzz, "query", signal, filters);
+        check();
+        if (!Array.isArray(events)) throw new Error("Unexpected board response from Buzz.");
+        return events;
+      },
+      async publish(kind, tags, content) {
+        if (!allowedWrites.includes(kind)) throw new Error("This operation requires private key sign-in.");
+        await verifyAccount();
+        if (!await paired()) throw new Error("Buzz pairing expired. Sign in again.");
+        const receipt = await run(buzz, "publish", signal, { kind, tags, content });
+        check();
+        if (receipt?.accepted !== true || typeof receipt.event_id !== "string" || !hexId.test(receipt.event_id)) {
+          throw new Error("Could not confirm this change. Refresh before retrying.");
+        }
+        return receipt.event_id;
+      }
+    };
+  }
+
   // src/App.tsx
   function App({ desktop }) {
-    const [relayUrl, setRelayUrl] = (0, import_react3.useState)(() => desktop?.relayUrl ?? localStorage.getItem("buzzboard.relay") ?? "");
-    const [key2, setKey] = (0, import_react3.useState)(() => desktop ? "" : localStorage.getItem("buzzboard.key") ?? "");
-    const [editing, setEditing] = (0, import_react3.useState)(!relayUrl || !key2);
+    const [session, setSession] = (0, import_react3.useState)(null);
+    const [key2, setKey] = (0, import_react3.useState)("");
+    const [progress, setProgress] = (0, import_react3.useState)("");
+    const [error, setError] = (0, import_react3.useState)("");
+    const attempt = (0, import_react3.useRef)(null);
+    const { relayUrl } = desktop;
+    (0, import_react3.useEffect)(() => () => attempt.current?.abort(), []);
+    function disconnect() {
+      attempt.current?.abort();
+      attempt.current = null;
+      setSession(null);
+      setProgress("");
+      setError("");
+      setKey("");
+    }
+    async function signIn2() {
+      if (attempt.current) return;
+      setError("");
+      setKey("");
+      const controller = new AbortController();
+      const { signal } = controller;
+      attempt.current = controller;
+      try {
+        const relay = await connectBuilderlab(desktop, relayUrl, signal, setProgress);
+        signal.throwIfAborted();
+        const onChange = () => {
+          if (!signal.aborted && !relay.current()) {
+            disconnect();
+            setError("Your Buzz identity or community changed. Sign in again.");
+          }
+        };
+        const stopIdentity = desktop.federatedIdentity.subscribe(onChange);
+        const stopRelay = desktop.relay.subscribe(onChange);
+        signal.addEventListener("abort", () => {
+          stopIdentity();
+          stopRelay();
+        }, { once: true });
+        setProgress("");
+        setSession({ relay, builderlab: true });
+        onChange();
+      } catch (err) {
+        if (signal.aborted) return;
+        disconnect();
+        setError(err instanceof Error ? err.message : "Builderlab sign-in failed. Try again.");
+      }
+    }
+    function connectWithKey(event) {
+      event.preventDefault();
+      if (attempt.current) return;
+      try {
+        const signer = new Signer(parsePrivateKey(key2));
+        setSession({ relay: new Relay(relayUrl, signer, desktop.request) });
+        setKey("");
+        setError("");
+      } catch {
+        setError("Enter a valid nsec or 64-digit hex key.");
+      }
+    }
+    if (session) {
+      return /* @__PURE__ */ React.createElement(ConnectedBoard, { session, relayUrl, disconnect });
+    }
+    return /* @__PURE__ */ React.createElement("main", { className: "settings" }, /* @__PURE__ */ React.createElement("div", { className: "settings-brand" }, /* @__PURE__ */ React.createElement(LogoIcon, null)), /* @__PURE__ */ React.createElement("h1", null, "buzzboard"), /* @__PURE__ */ React.createElement("p", { className: "muted" }, /* @__PURE__ */ React.createElement(UsersIcon, null), " ", new URL(relayUrl).hostname), /* @__PURE__ */ React.createElement("div", { className: "builderlab-login" }, progress ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", { role: "status" }, progress), /* @__PURE__ */ React.createElement("button", { className: "ghost", onClick: disconnect }, "Cancel")) : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("button", { onClick: signIn2 }, "Sign in with Builderlab"), /* @__PURE__ */ React.createElement("p", { className: "muted" }, "Use your linked Buzz identity. Buzz may ask you to pair its CLI for this community."))), error && /* @__PURE__ */ React.createElement("div", { role: "alert", className: "error" }, error), /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", null, "Use a private key"), /* @__PURE__ */ React.createElement("form", { onSubmit: connectWithKey }, /* @__PURE__ */ React.createElement("label", null, "Private key (nsec or hex)", /* @__PURE__ */ React.createElement(
+      "input",
+      {
+        type: "password",
+        autoComplete: "off",
+        disabled: !!progress,
+        value: key2,
+        onChange: (e) => setKey(e.target.value),
+        required: true
+      }
+    )), /* @__PURE__ */ React.createElement("p", { className: "muted" }, "Your key stays in memory until you disconnect or leave this page."), /* @__PURE__ */ React.createElement("button", { className: "ghost", disabled: !!progress, type: "submit" }, "Connect"))), /* @__PURE__ */ React.createElement("div", { className: "demo-invite" }, /* @__PURE__ */ React.createElement("button", { className: "ghost", disabled: !!progress, onClick: () => {
+      setKey("");
+      setError("");
+      setSession({ relay: getDemoRelay(), demo: true });
+    } }, "Explore the demo")));
+  }
+  function ConnectedBoard({ session, relayUrl, disconnect }) {
     const [data, setData] = (0, import_react3.useState)(null);
     const [error, setError] = (0, import_react3.useState)(null);
     const busyRef = (0, import_react3.useRef)(false);
-    const demo = desktop?.demo ?? new URLSearchParams(window.location.search).has("demo");
-    const request = desktop?.request;
-    const session = (0, import_react3.useMemo)(() => {
-      if (demo) {
-        return { signer: demoSigner, relay: getDemoRelay(), demo: true };
-      }
-      if (editing || !relayUrl || !key2) return null;
-      try {
-        const signer = new Signer(parsePrivateKey(key2));
-        return { signer, relay: new Relay(relayUrl, signer, request) };
-      } catch (err) {
-        setError(String(err));
-        return null;
-      }
-    }, [relayUrl, key2, editing, demo, request]);
+    const reading = (0, import_react3.useRef)(false);
+    const generation = (0, import_react3.useRef)(0);
     const refresh = (0, import_react3.useCallback)(async () => {
-      if (!session) return;
+      const revision = ++generation.current;
+      reading.current = true;
       try {
-        setData(await fetchBoard(session.relay, session.signer.pubkey));
-        setError(null);
+        const next = await fetchBoard(session.relay, session.relay.pubkey);
+        if (revision === generation.current) {
+          setData(next);
+          setError(null);
+        }
       } catch (err) {
-        setError(String(err));
+        if (revision === generation.current) setError(String(err));
+      } finally {
+        if (revision === generation.current) reading.current = false;
       }
     }, [session]);
+    (0, import_react3.useEffect)(() => {
+      void refresh();
+      const timer = setInterval(() => {
+        if (!busyRef.current && !reading.current) void refresh();
+      }, 5e3);
+      return () => {
+        clearInterval(timer);
+        generation.current++;
+      };
+    }, [refresh]);
     const optimisticMove = (0, import_react3.useCallback)(
       (laneAddress, cardId, column, rank) => {
         setData((d) => {
@@ -3555,52 +3817,9 @@ What's needed:
       },
       []
     );
-    (0, import_react3.useEffect)(() => {
-      if (!session) return;
-      refresh();
-      const timer = setInterval(() => {
-        if (!busyRef.current) refresh();
-      }, 5e3);
-      return () => clearInterval(timer);
-    }, [session, refresh]);
-    function saveSettings(e) {
-      e.preventDefault();
-      if (!desktop) {
-        localStorage.setItem("buzzboard.relay", relayUrl.trim());
-        localStorage.setItem("buzzboard.key", key2.trim());
-      }
-      setEditing(false);
-    }
-    if (!session) {
-      return /* @__PURE__ */ React.createElement("main", { className: "settings" }, /* @__PURE__ */ React.createElement("div", { className: "settings-brand" }, /* @__PURE__ */ React.createElement(LogoIcon, null)), /* @__PURE__ */ React.createElement("h1", null, "buzzboard"), /* @__PURE__ */ React.createElement("p", { className: "muted" }, "A kanban over your buzz community. ", desktop ? "Your key stays in memory until you leave this page." : "Your key stays in this browser."), /* @__PURE__ */ React.createElement("form", { onSubmit: saveSettings }, /* @__PURE__ */ React.createElement("label", null, "Relay URL", /* @__PURE__ */ React.createElement(
-        "input",
-        {
-          value: relayUrl,
-          readOnly: !!desktop,
-          onChange: (e) => setRelayUrl(e.target.value),
-          placeholder: "wss://relay.example.com",
-          required: true
-        }
-      )), /* @__PURE__ */ React.createElement("label", null, "Private key (nsec or hex)", /* @__PURE__ */ React.createElement(
-        "input",
-        {
-          type: "password",
-          autoComplete: desktop ? "off" : void 0,
-          value: key2,
-          onChange: (e) => setKey(e.target.value),
-          required: true
-        }
-      )), /* @__PURE__ */ React.createElement("button", { type: "submit" }, "Connect")), error && /* @__PURE__ */ React.createElement("div", { className: "error" }, error), /* @__PURE__ */ React.createElement("p", { className: "muted demo-invite" }, "No community yet? ", desktop ? /* @__PURE__ */ React.createElement("button", { className: "ghost-link", onClick: () => desktop.setDemo(true) }, "Explore the demo") : /* @__PURE__ */ React.createElement("a", { href: "?demo" }, "Explore the demo"), " \u2014 fake data, simulated agents, nothing leaves your browser."));
-    }
-    const communityHost = (() => {
-      try {
-        return new URL(relayUrl.replace(/^ws(s?):\/\//, "http$1://")).hostname;
-      } catch {
-        return relayUrl;
-      }
-    })();
-    const myName = data?.names.get(session.signer.pubkey) ?? `${session.signer.pubkey.slice(0, 8)}\u2026`;
-    return /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("header", { className: "topbar" }, /* @__PURE__ */ React.createElement("div", { className: "brand" }, /* @__PURE__ */ React.createElement("span", { className: "logo" }, /* @__PURE__ */ React.createElement(LogoIcon, null)), /* @__PURE__ */ React.createElement("span", { className: "wordmark" }, /* @__PURE__ */ React.createElement("em", null, "buzz"), "board"), /* @__PURE__ */ React.createElement("span", { className: "brand-sep", "aria-hidden": true }), /* @__PURE__ */ React.createElement("span", { className: "community", title: session.demo ? "in-memory demo" : relayUrl }, /* @__PURE__ */ React.createElement(UsersIcon, null), session.demo ? "demo community" : communityHost), session.demo && /* @__PURE__ */ React.createElement("span", { className: "pill demo-pill", title: "Fake data + simulated agents. Nothing leaves your browser; reload to reset." }, "demo")), /* @__PURE__ */ React.createElement("div", { className: "topbar-right" }, /* @__PURE__ */ React.createElement("span", { className: "user-chip", title: session.signer.pubkey }, myName), session.demo ? desktop ? /* @__PURE__ */ React.createElement("button", { className: "ghost-link", onClick: () => desktop.setDemo(false) }, "Exit demo") : /* @__PURE__ */ React.createElement("a", { className: "ghost-link", href: window.location.pathname }, "Exit demo") : /* @__PURE__ */ React.createElement("button", { className: "icon-btn", onClick: () => setEditing(true), title: "Settings" }, /* @__PURE__ */ React.createElement(GearIcon, null)))), error && /* @__PURE__ */ React.createElement("div", { className: "error" }, error), data ? /* @__PURE__ */ React.createElement(
+    const communityHost = new URL(relayUrl).hostname;
+    const myName = data?.names.get(session.relay.pubkey) ?? `${session.relay.pubkey.slice(0, 8)}\u2026`;
+    return /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("header", { className: "topbar" }, /* @__PURE__ */ React.createElement("div", { className: "brand" }, /* @__PURE__ */ React.createElement("span", { className: "logo" }, /* @__PURE__ */ React.createElement(LogoIcon, null)), /* @__PURE__ */ React.createElement("span", { className: "wordmark" }, /* @__PURE__ */ React.createElement("em", null, "buzz"), "board"), /* @__PURE__ */ React.createElement("span", { className: "brand-sep", "aria-hidden": true }), /* @__PURE__ */ React.createElement("span", { className: "community", title: session.demo ? "in-memory demo" : relayUrl }, /* @__PURE__ */ React.createElement(UsersIcon, null), session.demo ? "demo community" : communityHost), session.demo && /* @__PURE__ */ React.createElement("span", { className: "pill demo-pill", title: "Fake data + simulated agents. Nothing leaves your browser; reload to reset." }, "demo")), /* @__PURE__ */ React.createElement("div", { className: "topbar-right" }, session.builderlab && /* @__PURE__ */ React.createElement("span", { className: "muted" }, "Builderlab"), /* @__PURE__ */ React.createElement("span", { className: "user-chip", title: session.relay.pubkey }, myName), session.demo ? /* @__PURE__ */ React.createElement("button", { className: "ghost-link", onClick: disconnect }, "Exit demo") : /* @__PURE__ */ React.createElement("button", { className: "icon-btn", onClick: disconnect, title: "Disconnect from Buzzboard" }, /* @__PURE__ */ React.createElement(GearIcon, null)))), error && /* @__PURE__ */ React.createElement("div", { className: "error" }, error), data ? /* @__PURE__ */ React.createElement(
       Board,
       {
         data,
@@ -3638,21 +3857,22 @@ What's needed:
     return new Response(status === 204 || status === 205 ? null : body, { status });
   }
 
+  const desktop = {
+    relayUrl, request,
+    federatedIdentity: ctx.federatedIdentity,
+    host: ctx.host, relay: ctx.relay
+  };
   ctx.pages.register({
     id: "main",
     title: "Buzzboard",
     primary: true,
     component: function Buzzboard() {
-      const [demo, setDemo] = React.useState(false);
       return React.createElement("div", {
         className: "buzzboard-page",
         style: { height: "100%", width: "100%", overflow: "auto", contain: "paint" }
       },
-        React.createElement("style", null, "@scope (.buzzboard-page) {/* Catppuccin Latte / Macchiato with mauve primary — mirrors buzz desktop's\n   theme tokens (desktop/src/shared/styles/globals/theme.css). */\n\n:scope {\n  --radius: 0.625rem;\n  /* Latte */\n  --background: hsl(220 23% 95%);\n  --surface: hsl(220 22% 92%);          /* mantle — lanes, topbar, modals */\n  --card: hsl(220 40% 98.5%);           /* elevated card face */\n  --well: hsl(223 16% 88%);             /* column wells */\n  --foreground: hsl(234 16% 35%);\n  --muted-foreground: hsl(233 13% 47%);\n  --faint-foreground: hsl(232 10% 58%);\n  --border: hsl(225 14% 80%);\n  --border-strong: hsl(225 14% 70%);\n  --primary: hsl(266 85% 58%);          /* mauve */\n  --primary-soft: hsl(266 85% 58% / 0.11);\n  --primary-foreground: hsl(220 23% 95%);\n  --destructive: hsl(347 87% 44%);\n  --destructive-soft: hsl(347 87% 44% / 0.1);\n  --green: hsl(109 58% 40%);\n  --yellow: hsl(35 77% 49%);\n  --blue: hsl(220 91% 54%);\n  --overlay: hsl(228 11% 65%);\n  --shadow-card: 0 1px 2px hsl(234 16% 35% / 0.08), 0 1px 1px hsl(234 16% 35% / 0.05);\n  --shadow-card-hover: 0 3px 8px hsl(234 16% 35% / 0.14), 0 1px 2px hsl(234 16% 35% / 0.08);\n  --shadow-modal: 0 20px 50px hsl(234 16% 25% / 0.3);\n}\n\n@media (prefers-color-scheme: dark) {\n  :scope {\n    /* Macchiato */\n    --background: hsl(232 23% 18%);\n    --surface: hsl(233 23% 15%);\n    --card: hsl(230 19% 26%);\n    --well: hsl(231 23% 16%);\n    --foreground: hsl(227 68% 88%);\n    --muted-foreground: hsl(228 39% 73%);\n    --faint-foreground: hsl(228 24% 60%);\n    --border: hsl(230 19% 30%);\n    --border-strong: hsl(230 17% 40%);\n    --primary: hsl(267 83% 80%);\n    --primary-soft: hsl(267 83% 80% / 0.14);\n    --primary-foreground: hsl(232 23% 18%);\n    --destructive: hsl(351 74% 73%);\n    --destructive-soft: hsl(351 74% 73% / 0.14);\n    --green: hsl(105 48% 72%);\n    --yellow: hsl(40 70% 78%);\n    --blue: hsl(220 83% 75%);\n    --overlay: hsl(230 12% 49%);\n    --shadow-card: 0 1px 2px hsl(232 23% 8% / 0.5);\n    --shadow-card-hover: 0 4px 10px hsl(232 23% 8% / 0.6);\n    --shadow-modal: 0 20px 50px hsl(232 23% 6% / 0.7);\n  }\n}\n\n* { box-sizing: border-box; margin: 0; }\n:scope { color-scheme: light dark; background: var(--background); }\n:scope {\n  font-family: \"Inter Variable\", Inter, \"Avenir Next\", \"Segoe UI\", sans-serif;\n  background: transparent;\n  color: var(--foreground);\n  line-height: 1.45;\n  font-size: 0.9375rem;\n}\n/* brand watermark: the logo masked in foreground ink at whisper opacity,\n   fixed behind everything (html carries the page background so z-index -1\n   still paints above it) */\n:scope::before {\n  content: \"\";\n  position: fixed;\n  right: -3.5rem;\n  bottom: -2.5rem;\n  width: 30rem;\n  height: 19.64rem; /* 840:550 */\n  background: var(--foreground);\n  opacity: 0.03;\n  -webkit-mask: url(\"/icon.svg\") no-repeat center / contain;\n  mask: url(\"/icon.svg\") no-repeat center / contain;\n  pointer-events: none;\n  z-index: -1;\n}\n::selection { background: var(--primary-soft); }\n\n.muted { color: var(--muted-foreground); font-size: 0.84em; }\n.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }\n.center { text-align: center; margin-top: 4rem; }\na { color: var(--primary); }\n\n.error {\n  margin: 0.75rem 1rem; padding: 0.6rem 0.85rem; border-radius: var(--radius);\n  background: var(--destructive-soft); border: 1px solid var(--destructive);\n  color: var(--destructive); font-size: 0.85rem;\n}\n.error-inline { color: var(--destructive); font-size: 0.8rem; }\n.notice {\n  padding: 0.7rem 0.9rem; border-radius: var(--radius);\n  background: var(--destructive-soft); border: 1px solid var(--destructive);\n  color: var(--foreground); font-size: 0.88rem;\n}\n.notice a { color: var(--destructive); font-weight: 600; }\n\nbutton {\n  border: none; border-radius: calc(var(--radius) - 2px); padding: 0.48rem 1rem;\n  cursor: pointer; background: var(--primary); color: var(--primary-foreground);\n  font: inherit; font-size: 0.85rem; font-weight: 500;\n  transition: filter 120ms ease, background 120ms ease;\n}\nbutton:hover:not(:disabled) { filter: brightness(1.08); }\nbutton:disabled { opacity: 0.45; cursor: default; }\nbutton.ghost {\n  background: transparent; color: var(--foreground); border: 1px solid var(--border);\n}\nbutton.ghost:hover:not(:disabled) { background: var(--primary-soft); border-color: var(--border-strong); filter: none; }\n\ninput, textarea, select {\n  width: 100%; padding: 0.5rem 0.7rem; border: 1px solid var(--border);\n  border-radius: calc(var(--radius) - 2px); font: inherit; font-size: 0.88rem;\n  background: var(--card); color: var(--foreground);\n  transition: border-color 120ms ease, box-shadow 120ms ease;\n}\nselect {\n  appearance: none; cursor: pointer; padding-right: 2.1rem;\n  background-image: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%238c8fa1' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E\");\n  background-repeat: no-repeat; background-position: right 0.65rem center;\n}\nselect:hover { border-color: var(--border-strong); }\ninput:focus, textarea:focus, select:focus {\n  outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft);\n}\ninput::placeholder, textarea::placeholder { color: var(--faint-foreground); }\n\n/* --- settings --- */\n.settings { max-width: 26rem; margin: 5rem auto; padding: 0 1rem; }\n.settings h1 { letter-spacing: -0.02em; margin-bottom: 0.25rem; }\n.settings form { margin-top: 1.5rem; display: grid; gap: 1rem; }\n.settings label { display: grid; gap: 0.35rem; font-size: 0.82rem; color: var(--muted-foreground); font-weight: 500; }\n\n/* --- icons, pills, icon buttons --- */\nsvg { width: 1em; height: 1em; flex-shrink: 0; }\n\n.icon-btn {\n  display: inline-flex; align-items: center; justify-content: center;\n  width: 1.9rem; height: 1.9rem; padding: 0; border-radius: calc(var(--radius) - 3px);\n  background: transparent; border: none; color: var(--faint-foreground);\n  font-size: 1rem; cursor: pointer;\n  transition: color 120ms ease, background 120ms ease;\n}\n.icon-btn:hover { background: var(--primary-soft); color: var(--primary); filter: none; }\n.icon-btn.sm { width: 1.55rem; height: 1.55rem; font-size: 0.85rem; }\n.icon-btn.ok { color: var(--green); }\n\n.pill {\n  display: inline-flex; align-items: center; gap: 0.32rem;\n  padding: 0.18rem 0.65rem; border-radius: 999px; border: none; cursor: pointer;\n  font: inherit; font-size: 0.72rem; font-weight: 500;\n  background: var(--primary-soft); color: var(--primary);\n  transition: filter 120ms ease;\n}\n.pill:hover { filter: brightness(1.12); }\n.pill.warn { background: var(--destructive-soft); color: var(--destructive); }\n.pill svg { font-size: 0.8rem; }\n\n/* --- chrome --- */\n.topbar {\n  position: sticky; top: 0; z-index: 5;\n  display: flex; justify-content: space-between; align-items: center;\n  padding: 0.5rem 1.1rem; background: var(--surface);\n  border-bottom: 1px solid var(--border);\n}\n.brand { display: flex; align-items: center; gap: 0.7rem; min-width: 0; }\n.logo { display: inline-flex; color: var(--primary); }\n.logo svg { width: 1.5rem; height: auto; }\n.brand .logo { margin-right: -0.15rem; }\n.settings-brand { color: var(--primary); margin-bottom: 0.6rem; }\n.settings-brand svg { width: 3.2rem; height: auto; }\n.wordmark { font-weight: 700; font-size: 1.02rem; letter-spacing: -0.02em; }\n.wordmark em { font-style: normal; color: var(--primary); }\n.brand-sep { width: 1px; height: 1.1rem; background: var(--border-strong); }\n.community {\n  display: inline-flex; align-items: center; gap: 0.4rem; min-width: 0;\n  font-size: 0.8rem; color: var(--muted-foreground);\n  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;\n}\n.community svg { color: var(--faint-foreground); font-size: 0.85rem; }\n.topbar-right { display: flex; align-items: center; gap: 0.5rem; }\n.user-chip {\n  padding: 0.2rem 0.7rem; border-radius: 999px; font-size: 0.78rem; font-weight: 500;\n  background: var(--primary-soft); color: var(--primary);\n}\n\n/* --- board --- */\n.board { padding: 1.1rem; display: grid; gap: 1.1rem; }\n.board-toolbar { display: flex; align-items: center; gap: 0.8rem; }\n.search {\n  position: relative; display: flex; align-items: center;\n  width: 100%; max-width: 22rem;\n}\n.search > svg {\n  position: absolute; left: 0.7rem; font-size: 0.9rem;\n  color: var(--faint-foreground); pointer-events: none;\n}\n.search input { padding-left: 2.1rem; padding-right: 2.1rem; }\n.search .icon-btn { position: absolute; right: 0.3rem; }\n.search kbd {\n  position: absolute; right: 0.55rem;\n  padding: 0.05rem 0.42rem; border-radius: 4px;\n  border: 1px solid var(--border); border-bottom-width: 2px;\n  background: var(--well); color: var(--faint-foreground);\n  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.72rem;\n  pointer-events: none;\n}\n.search:focus-within kbd { display: none; }\n.lane {\n  background: var(--surface); border: 1px solid var(--border);\n  border-radius: var(--radius); overflow: hidden;\n}\n.lane-head {\n  display: flex; justify-content: space-between; align-items: center; gap: 1rem;\n  padding: 0.65rem 0.95rem 0.6rem; border-bottom: 1px solid var(--border);\n}\n.lane-info { min-width: 0; }\n.lane-title-row { display: flex; align-items: center; gap: 0.35rem; }\n.lane-name { font-size: 0.95rem; font-weight: 600; letter-spacing: -0.01em; }\n.lane-actions { display: flex; align-items: center; gap: 0.15rem; margin-left: 0.35rem; }\n.lane-desc {\n  margin-top: 0.05rem; font-size: 0.78rem; color: var(--muted-foreground);\n  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;\n}\nbutton.sm { padding: 0.32rem 0.75rem; font-size: 0.78rem; display: inline-flex; align-items: center; gap: 0.35rem; }\nbutton.sm svg { font-size: 0.8rem; }\n\n.columns {\n  display: grid; grid-template-columns: repeat(6, minmax(9.5rem, 1fr));\n  gap: 0.55rem; padding: 0.65rem;\n}\n.column {\n  background: var(--well); border-radius: calc(var(--radius) - 2px);\n  padding: 0.45rem; min-height: 7.5rem; display: flex; flex-direction: column;\n}\n.column-head {\n  display: flex; justify-content: space-between; align-items: center;\n  padding: 0 0.3rem 0.45rem;\n  font-size: 0.68rem; font-weight: 600; text-transform: uppercase;\n  letter-spacing: 0.05em; color: var(--muted-foreground);\n}\n.column-head .count { color: var(--faint-foreground); font-weight: 500; font-variant-numeric: tabular-nums; }\n.dot {\n  display: inline-block; width: 0.5rem; height: 0.5rem; border-radius: 999px;\n  margin-right: 0.35rem; vertical-align: 1px; background: var(--overlay);\n}\n.dot-triage { background: var(--yellow); }\n.dot-in_progress { background: var(--blue); }\n.dot-in_review { background: var(--primary); }\n.dot-done { background: var(--green); }\n\n.cell {\n  display: grid; gap: 0.45rem; align-content: start; flex: 1;\n  border-radius: calc(var(--radius) - 4px); padding: 0.1rem;\n  transition: background 120ms ease, box-shadow 120ms ease;\n}\n.cell.drop-over {\n  background: var(--primary-soft);\n  box-shadow: inset 0 0 0 2px var(--primary);\n}\n\n.card {\n  background: var(--card); border: 1px solid var(--border);\n  border-radius: calc(var(--radius) - 3px); padding: 0.55rem 0.65rem;\n  cursor: grab; font-size: 0.85rem; box-shadow: var(--shadow-card);\n  transition: box-shadow 130ms ease, transform 130ms ease, border-color 130ms ease;\n}\n.card:hover {\n  border-color: var(--border-strong); box-shadow: var(--shadow-card-hover);\n  transform: translateY(-1px);\n}\n.card:active { cursor: grabbing; }\n.card-title { font-weight: 500; line-height: 1.35; }\n.card-meta { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.4rem; align-items: center; }\n.card-meta:empty { display: none; }\n.badge {\n  display: inline-flex; align-items: center; gap: 0.28rem;\n  padding: 0.1rem 0.45rem; border-radius: 5px; font-size: 0.7rem;\n  background: var(--well); color: var(--muted-foreground); text-decoration: none;\n}\n.badge svg { font-size: 0.78rem; }\n.badge.blocked { background: var(--destructive-soft); color: var(--destructive); font-weight: 600; }\n.badge.assignee { background: var(--primary-soft); color: var(--primary); font-weight: 500; margin-left: auto; }\n.card-meta .icon-btn.sm { color: var(--faint-foreground); }\n.card-meta .icon-btn.sm:hover { color: var(--primary); }\n.inline-link { display: flex; align-items: center; gap: 0.45rem; font-size: 0.85rem; color: var(--muted-foreground); }\n.agent-name { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--foreground); }\n.agent-name svg { color: var(--primary); }\n\n.new-lane {\n  justify-self: start; background: transparent; color: var(--muted-foreground);\n  border: 1.5px dashed var(--border-strong);\n}\n.new-lane:hover:not(:disabled) { color: var(--primary); border-color: var(--primary); background: var(--primary-soft); filter: none; }\n\n/* --- modals --- */\n.overlay {\n  position: fixed; inset: 0; background: hsl(232 23% 8% / 0.45);\n  backdrop-filter: blur(2px);\n  display: flex; align-items: flex-start; justify-content: center;\n  padding: 3.5rem 1rem; overflow-y: auto; z-index: 10;\n}\n.modal {\n  background: var(--surface); border: 1px solid var(--border);\n  border-radius: var(--radius); padding: 1.5rem;\n  width: 100%; max-width: 34rem; display: grid; gap: 0.8rem;\n  box-shadow: var(--shadow-modal);\n  animation: modal-in 140ms ease;\n}\n@keyframes modal-in {\n  from { opacity: 0; transform: translateY(6px) scale(0.99); }\n  to { opacity: 1; transform: none; }\n}\n.modal h2 { font-size: 1.1rem; letter-spacing: -0.01em; }\n.modal form { display: grid; gap: 0.8rem; }\n.modal-head { display: flex; justify-content: space-between; align-items: start; gap: 1rem; }\n.modal .body {\n  background: var(--well); border-radius: calc(var(--radius) - 3px); padding: 0.75rem;\n  font-size: 0.85rem; white-space: pre-wrap; font-family: inherit;\n  max-height: 16rem; overflow-y: auto;\n}\n.row { display: flex; gap: 0.6rem; align-items: end; }\n.row label { flex: 1; display: grid; gap: 0.3rem; font-size: 0.78rem; color: var(--muted-foreground); font-weight: 500; }\n.check { display: flex; gap: 0.5rem; align-items: center; font-size: 0.85rem; color: var(--muted-foreground); }\n.check input { width: auto; accent-color: var(--primary); }\n/* keep fieldset in normal flow — display:grid collapses the legend to\n   min-content width and it wraps word-by-word */\nfieldset {\n  border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px);\n  padding: 0.55rem 0.85rem 0.75rem; min-width: 0;\n}\nfieldset > * + * { margin-top: 0.5rem; }\nlegend {\n  font-size: 0.78rem; color: var(--muted-foreground); font-weight: 500;\n  padding: 0 0.35rem; white-space: nowrap;\n}\n.actions { display: flex; justify-content: flex-end; gap: 0.6rem; }\n\n/* --- demo mode --- */\n.demo-pill { background: var(--yellow); color: var(--background); cursor: help; }\n.demo-invite { margin-top: 1.2rem; text-align: center; }\n.ghost-link {\n  font-size: 0.82rem; color: var(--muted-foreground); text-decoration: none;\n  border: 1px solid var(--border); border-radius: calc(var(--radius) - 3px);\n  padding: 0.32rem 0.75rem;\n}\n.ghost-link:hover { color: var(--primary); border-color: var(--border-strong); }\n.thread { display: grid; gap: 0.55rem; }\n.msg {\n  background: var(--well); border-radius: calc(var(--radius) - 3px);\n  padding: 0.6rem 0.75rem; font-size: 0.86rem; max-width: 92%;\n}\n.msg.me { background: var(--primary-soft); justify-self: end; }\n.msg .who {\n  display: flex; align-items: center; gap: 0.35rem; margin-bottom: 0.2rem;\n  font-size: 0.72rem; font-weight: 600; color: var(--muted-foreground);\n}\n.msg .who svg { color: var(--primary); }\n.explain {\n  border-left: 3px solid var(--primary); background: var(--primary-soft);\n  border-radius: 0 calc(var(--radius) - 3px) calc(var(--radius) - 3px) 0;\n  padding: 0.7rem 0.85rem; font-size: 0.84rem; color: var(--foreground);\n}\n.explain code { font-size: 0.78rem; }\n}"),
-        React.createElement(BoardPage.default, {
-          key: String(demo),
-          desktop: { relayUrl, request, demo, setDemo }
-        })
+        React.createElement("style", null, "@scope (.buzzboard-page) {/* Catppuccin Latte / Macchiato with mauve primary — mirrors buzz desktop's\n   theme tokens (desktop/src/shared/styles/globals/theme.css). */\n\n:scope {\n  --radius: 0.625rem;\n  /* Latte */\n  --background: hsl(220 23% 95%);\n  --surface: hsl(220 22% 92%);          /* mantle — lanes, topbar, modals */\n  --card: hsl(220 40% 98.5%);           /* elevated card face */\n  --well: hsl(223 16% 88%);             /* column wells */\n  --foreground: hsl(234 16% 35%);\n  --muted-foreground: hsl(233 13% 47%);\n  --faint-foreground: hsl(232 10% 58%);\n  --border: hsl(225 14% 80%);\n  --border-strong: hsl(225 14% 70%);\n  --primary: hsl(266 85% 58%);          /* mauve */\n  --primary-soft: hsl(266 85% 58% / 0.11);\n  --primary-foreground: hsl(220 23% 95%);\n  --destructive: hsl(347 87% 44%);\n  --destructive-soft: hsl(347 87% 44% / 0.1);\n  --green: hsl(109 58% 40%);\n  --yellow: hsl(35 77% 49%);\n  --blue: hsl(220 91% 54%);\n  --overlay: hsl(228 11% 65%);\n  --shadow-card: 0 1px 2px hsl(234 16% 35% / 0.08), 0 1px 1px hsl(234 16% 35% / 0.05);\n  --shadow-card-hover: 0 3px 8px hsl(234 16% 35% / 0.14), 0 1px 2px hsl(234 16% 35% / 0.08);\n  --shadow-modal: 0 20px 50px hsl(234 16% 25% / 0.3);\n}\n\n@media (prefers-color-scheme: dark) {\n  :scope {\n    /* Macchiato */\n    --background: hsl(232 23% 18%);\n    --surface: hsl(233 23% 15%);\n    --card: hsl(230 19% 26%);\n    --well: hsl(231 23% 16%);\n    --foreground: hsl(227 68% 88%);\n    --muted-foreground: hsl(228 39% 73%);\n    --faint-foreground: hsl(228 24% 60%);\n    --border: hsl(230 19% 30%);\n    --border-strong: hsl(230 17% 40%);\n    --primary: hsl(267 83% 80%);\n    --primary-soft: hsl(267 83% 80% / 0.14);\n    --primary-foreground: hsl(232 23% 18%);\n    --destructive: hsl(351 74% 73%);\n    --destructive-soft: hsl(351 74% 73% / 0.14);\n    --green: hsl(105 48% 72%);\n    --yellow: hsl(40 70% 78%);\n    --blue: hsl(220 83% 75%);\n    --overlay: hsl(230 12% 49%);\n    --shadow-card: 0 1px 2px hsl(232 23% 8% / 0.5);\n    --shadow-card-hover: 0 4px 10px hsl(232 23% 8% / 0.6);\n    --shadow-modal: 0 20px 50px hsl(232 23% 6% / 0.7);\n  }\n}\n\n* { box-sizing: border-box; margin: 0; }\n:scope { color-scheme: light dark; background: var(--background); }\n:scope {\n  font-family: \"Inter Variable\", Inter, \"Avenir Next\", \"Segoe UI\", sans-serif;\n  background: transparent;\n  color: var(--foreground);\n  line-height: 1.45;\n  font-size: 0.9375rem;\n}\n/* brand watermark: the logo masked in foreground ink at whisper opacity,\n   fixed behind everything (html carries the page background so z-index -1\n   still paints above it) */\n:scope::before {\n  content: \"\";\n  position: fixed;\n  right: -3.5rem;\n  bottom: -2.5rem;\n  width: 30rem;\n  height: 19.64rem; /* 840:550 */\n  background: var(--foreground);\n  opacity: 0.03;\n  -webkit-mask: url(\"/icon.svg\") no-repeat center / contain;\n  mask: url(\"/icon.svg\") no-repeat center / contain;\n  pointer-events: none;\n  z-index: -1;\n}\n::selection { background: var(--primary-soft); }\n\n.muted { color: var(--muted-foreground); font-size: 0.84em; }\n.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }\n.center { text-align: center; margin-top: 4rem; }\na { color: var(--primary); }\n\n.error {\n  margin: 0.75rem 1rem; padding: 0.6rem 0.85rem; border-radius: var(--radius);\n  background: var(--destructive-soft); border: 1px solid var(--destructive);\n  color: var(--destructive); font-size: 0.85rem;\n}\n.error-inline { color: var(--destructive); font-size: 0.8rem; }\n.notice {\n  padding: 0.7rem 0.9rem; border-radius: var(--radius);\n  background: var(--destructive-soft); border: 1px solid var(--destructive);\n  color: var(--foreground); font-size: 0.88rem;\n}\n.notice a { color: var(--destructive); font-weight: 600; }\n\nbutton {\n  border: none; border-radius: calc(var(--radius) - 2px); padding: 0.48rem 1rem;\n  cursor: pointer; background: var(--primary); color: var(--primary-foreground);\n  font: inherit; font-size: 0.85rem; font-weight: 500;\n  transition: filter 120ms ease, background 120ms ease;\n}\nbutton:hover:not(:disabled) { filter: brightness(1.08); }\nbutton:disabled { opacity: 0.45; cursor: default; }\nbutton.ghost {\n  background: transparent; color: var(--foreground); border: 1px solid var(--border);\n}\nbutton.ghost:hover:not(:disabled) { background: var(--primary-soft); border-color: var(--border-strong); filter: none; }\n\ninput, textarea, select {\n  width: 100%; padding: 0.5rem 0.7rem; border: 1px solid var(--border);\n  border-radius: calc(var(--radius) - 2px); font: inherit; font-size: 0.88rem;\n  background: var(--card); color: var(--foreground);\n  transition: border-color 120ms ease, box-shadow 120ms ease;\n}\nselect {\n  appearance: none; cursor: pointer; padding-right: 2.1rem;\n  background-image: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%238c8fa1' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E\");\n  background-repeat: no-repeat; background-position: right 0.65rem center;\n}\nselect:hover { border-color: var(--border-strong); }\ninput:focus, textarea:focus, select:focus {\n  outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft);\n}\ninput::placeholder, textarea::placeholder { color: var(--faint-foreground); }\n\n/* --- settings --- */\n.settings { max-width: 26rem; margin: 5rem auto; padding: 0 1rem; }\n.settings h1 { letter-spacing: -0.02em; margin-bottom: 0.25rem; }\n.settings .builderlab-login, .settings form { margin: 1.35rem 0; display: grid; gap: 0.7rem; }\n.settings .builderlab-login button { min-height: 2.65rem; font-weight: 600; }\n.settings .builderlab-login p { line-height: 1.55; }\n.settings .error { margin: 0.75rem 0; }\n.settings details { border-block: 1px solid var(--border); }\n.settings summary { padding: 0.9rem 0; font-size: 0.88rem; cursor: pointer; }\n.settings summary:hover { color: var(--primary); }\n.settings form { margin-top: 0; }\n.settings label { display: grid; gap: 0.35rem; font-size: 0.82rem; color: var(--muted-foreground); font-weight: 500; }\n\n/* --- icons, pills, icon buttons --- */\nsvg { width: 1em; height: 1em; flex-shrink: 0; }\n\n.icon-btn {\n  display: inline-flex; align-items: center; justify-content: center;\n  width: 1.9rem; height: 1.9rem; padding: 0; border-radius: calc(var(--radius) - 3px);\n  background: transparent; border: none; color: var(--faint-foreground);\n  font-size: 1rem; cursor: pointer;\n  transition: color 120ms ease, background 120ms ease;\n}\n.icon-btn:hover { background: var(--primary-soft); color: var(--primary); filter: none; }\n.icon-btn.sm { width: 1.55rem; height: 1.55rem; font-size: 0.85rem; }\n.icon-btn.ok { color: var(--green); }\n\n.pill {\n  display: inline-flex; align-items: center; gap: 0.32rem;\n  padding: 0.18rem 0.65rem; border-radius: 999px; border: none; cursor: pointer;\n  font: inherit; font-size: 0.72rem; font-weight: 500;\n  background: var(--primary-soft); color: var(--primary);\n  transition: filter 120ms ease;\n}\n.pill:hover { filter: brightness(1.12); }\n.pill.warn { background: var(--destructive-soft); color: var(--destructive); }\n.pill svg { font-size: 0.8rem; }\n\n/* --- chrome --- */\n.topbar {\n  position: sticky; top: 0; z-index: 5;\n  display: flex; justify-content: space-between; align-items: center;\n  padding: 0.5rem 1.1rem; background: var(--surface);\n  border-bottom: 1px solid var(--border);\n}\n.brand { display: flex; align-items: center; gap: 0.7rem; min-width: 0; }\n.logo { display: inline-flex; color: var(--primary); }\n.logo svg { width: 1.5rem; height: auto; }\n.brand .logo { margin-right: -0.15rem; }\n.settings-brand { color: var(--primary); margin-bottom: 0.6rem; }\n.settings-brand svg { width: 3.2rem; height: auto; }\n.wordmark { font-weight: 700; font-size: 1.02rem; letter-spacing: -0.02em; }\n.wordmark em { font-style: normal; color: var(--primary); }\n.brand-sep { width: 1px; height: 1.1rem; background: var(--border-strong); }\n.community {\n  display: inline-flex; align-items: center; gap: 0.4rem; min-width: 0;\n  font-size: 0.8rem; color: var(--muted-foreground);\n  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;\n}\n.community svg { color: var(--faint-foreground); font-size: 0.85rem; }\n.topbar-right { display: flex; align-items: center; gap: 0.5rem; }\n.user-chip {\n  padding: 0.2rem 0.7rem; border-radius: 999px; font-size: 0.78rem; font-weight: 500;\n  background: var(--primary-soft); color: var(--primary);\n}\n\n/* --- board --- */\n.board { padding: 1.1rem; display: grid; gap: 1.1rem; }\n.board-toolbar { display: flex; align-items: center; gap: 0.8rem; }\n.search {\n  position: relative; display: flex; align-items: center;\n  width: 100%; max-width: 22rem;\n}\n.search > svg {\n  position: absolute; left: 0.7rem; font-size: 0.9rem;\n  color: var(--faint-foreground); pointer-events: none;\n}\n.search input { padding-left: 2.1rem; padding-right: 2.1rem; }\n.search .icon-btn { position: absolute; right: 0.3rem; }\n.search kbd {\n  position: absolute; right: 0.55rem;\n  padding: 0.05rem 0.42rem; border-radius: 4px;\n  border: 1px solid var(--border); border-bottom-width: 2px;\n  background: var(--well); color: var(--faint-foreground);\n  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.72rem;\n  pointer-events: none;\n}\n.search:focus-within kbd { display: none; }\n.lane {\n  background: var(--surface); border: 1px solid var(--border);\n  border-radius: var(--radius); overflow: hidden;\n}\n.lane-head {\n  display: flex; justify-content: space-between; align-items: center; gap: 1rem;\n  padding: 0.65rem 0.95rem 0.6rem; border-bottom: 1px solid var(--border);\n}\n.lane-info { min-width: 0; }\n.lane-title-row { display: flex; align-items: center; gap: 0.35rem; }\n.lane-name { font-size: 0.95rem; font-weight: 600; letter-spacing: -0.01em; }\n.lane-actions { display: flex; align-items: center; gap: 0.15rem; margin-left: 0.35rem; }\n.lane-desc {\n  margin-top: 0.05rem; font-size: 0.78rem; color: var(--muted-foreground);\n  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;\n}\nbutton.sm { padding: 0.32rem 0.75rem; font-size: 0.78rem; display: inline-flex; align-items: center; gap: 0.35rem; }\nbutton.sm svg { font-size: 0.8rem; }\n\n.columns {\n  display: grid; grid-template-columns: repeat(6, minmax(9.5rem, 1fr));\n  gap: 0.55rem; padding: 0.65rem;\n}\n.column {\n  background: var(--well); border-radius: calc(var(--radius) - 2px);\n  padding: 0.45rem; min-height: 7.5rem; display: flex; flex-direction: column;\n}\n.column-head {\n  display: flex; justify-content: space-between; align-items: center;\n  padding: 0 0.3rem 0.45rem;\n  font-size: 0.68rem; font-weight: 600; text-transform: uppercase;\n  letter-spacing: 0.05em; color: var(--muted-foreground);\n}\n.column-head .count { color: var(--faint-foreground); font-weight: 500; font-variant-numeric: tabular-nums; }\n.dot {\n  display: inline-block; width: 0.5rem; height: 0.5rem; border-radius: 999px;\n  margin-right: 0.35rem; vertical-align: 1px; background: var(--overlay);\n}\n.dot-triage { background: var(--yellow); }\n.dot-in_progress { background: var(--blue); }\n.dot-in_review { background: var(--primary); }\n.dot-done { background: var(--green); }\n\n.cell {\n  display: grid; gap: 0.45rem; align-content: start; flex: 1;\n  border-radius: calc(var(--radius) - 4px); padding: 0.1rem;\n  transition: background 120ms ease, box-shadow 120ms ease;\n}\n.cell.drop-over {\n  background: var(--primary-soft);\n  box-shadow: inset 0 0 0 2px var(--primary);\n}\n\n.card {\n  background: var(--card); border: 1px solid var(--border);\n  border-radius: calc(var(--radius) - 3px); padding: 0.55rem 0.65rem;\n  cursor: grab; font-size: 0.85rem; box-shadow: var(--shadow-card);\n  transition: box-shadow 130ms ease, transform 130ms ease, border-color 130ms ease;\n}\n.card:hover {\n  border-color: var(--border-strong); box-shadow: var(--shadow-card-hover);\n  transform: translateY(-1px);\n}\n.card:active { cursor: grabbing; }\n.card-title { font-weight: 500; line-height: 1.35; }\n.card-meta { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.4rem; align-items: center; }\n.card-meta:empty { display: none; }\n.badge {\n  display: inline-flex; align-items: center; gap: 0.28rem;\n  padding: 0.1rem 0.45rem; border-radius: 5px; font-size: 0.7rem;\n  background: var(--well); color: var(--muted-foreground); text-decoration: none;\n}\n.badge svg { font-size: 0.78rem; }\n.badge.blocked { background: var(--destructive-soft); color: var(--destructive); font-weight: 600; }\n.badge.assignee { background: var(--primary-soft); color: var(--primary); font-weight: 500; margin-left: auto; }\n.card-meta .icon-btn.sm { color: var(--faint-foreground); }\n.card-meta .icon-btn.sm:hover { color: var(--primary); }\n.inline-link { display: flex; align-items: center; gap: 0.45rem; font-size: 0.85rem; color: var(--muted-foreground); }\n.agent-name { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--foreground); }\n.agent-name svg { color: var(--primary); }\n\n.new-lane {\n  justify-self: start; background: transparent; color: var(--muted-foreground);\n  border: 1.5px dashed var(--border-strong);\n}\n.new-lane:hover:not(:disabled) { color: var(--primary); border-color: var(--primary); background: var(--primary-soft); filter: none; }\n\n/* --- modals --- */\n.overlay {\n  position: fixed; inset: 0; background: hsl(232 23% 8% / 0.45);\n  backdrop-filter: blur(2px);\n  display: flex; align-items: flex-start; justify-content: center;\n  padding: 3.5rem 1rem; overflow-y: auto; z-index: 10;\n}\n.modal {\n  background: var(--surface); border: 1px solid var(--border);\n  border-radius: var(--radius); padding: 1.5rem;\n  width: 100%; max-width: 34rem; display: grid; gap: 0.8rem;\n  box-shadow: var(--shadow-modal);\n  animation: modal-in 140ms ease;\n}\n@keyframes modal-in {\n  from { opacity: 0; transform: translateY(6px) scale(0.99); }\n  to { opacity: 1; transform: none; }\n}\n.modal h2 { font-size: 1.1rem; letter-spacing: -0.01em; }\n.modal form { display: grid; gap: 0.8rem; }\n.modal-head { display: flex; justify-content: space-between; align-items: start; gap: 1rem; }\n.modal .body {\n  background: var(--well); border-radius: calc(var(--radius) - 3px); padding: 0.75rem;\n  font-size: 0.85rem; white-space: pre-wrap; font-family: inherit;\n  max-height: 16rem; overflow-y: auto;\n}\n.row { display: flex; gap: 0.6rem; align-items: end; }\n.row label { flex: 1; display: grid; gap: 0.3rem; font-size: 0.78rem; color: var(--muted-foreground); font-weight: 500; }\n.check { display: flex; gap: 0.5rem; align-items: center; font-size: 0.85rem; color: var(--muted-foreground); }\n.check input { width: auto; accent-color: var(--primary); }\n/* keep fieldset in normal flow — display:grid collapses the legend to\n   min-content width and it wraps word-by-word */\nfieldset {\n  border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px);\n  padding: 0.55rem 0.85rem 0.75rem; min-width: 0;\n}\nfieldset > * + * { margin-top: 0.5rem; }\nlegend {\n  font-size: 0.78rem; color: var(--muted-foreground); font-weight: 500;\n  padding: 0 0.35rem; white-space: nowrap;\n}\n.actions { display: flex; justify-content: flex-end; gap: 0.6rem; }\n\n/* --- demo mode --- */\n.demo-pill { background: var(--yellow); color: var(--background); cursor: help; }\n.demo-invite { margin-top: 1.2rem; text-align: center; }\n.ghost-link {\n  font-size: 0.82rem; color: var(--muted-foreground); text-decoration: none;\n  border: 1px solid var(--border); border-radius: calc(var(--radius) - 3px);\n  padding: 0.32rem 0.75rem;\n}\n.ghost-link:hover { color: var(--primary); border-color: var(--border-strong); }\n.thread { display: grid; gap: 0.55rem; }\n.msg {\n  background: var(--well); border-radius: calc(var(--radius) - 3px);\n  padding: 0.6rem 0.75rem; font-size: 0.86rem; max-width: 92%;\n}\n.msg.me { background: var(--primary-soft); justify-self: end; }\n.msg .who {\n  display: flex; align-items: center; gap: 0.35rem; margin-bottom: 0.2rem;\n  font-size: 0.72rem; font-weight: 600; color: var(--muted-foreground);\n}\n.msg .who svg { color: var(--primary); }\n.explain {\n  border-left: 3px solid var(--primary); background: var(--primary-soft);\n  border-radius: 0 calc(var(--radius) - 3px) calc(var(--radius) - 3px) 0;\n  padding: 0.7rem 0.85rem; font-size: 0.84rem; color: var(--foreground);\n}\n.explain code { font-size: 0.78rem; }\n}"),
+        React.createElement(BoardPage.default, { desktop })
       );
     }
   });

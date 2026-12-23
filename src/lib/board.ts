@@ -16,8 +16,8 @@
 import * as K from "./kinds.ts";
 import type { Column } from "./kinds.ts";
 import { rankBetween } from "./rank.ts";
-import type { Signer, SignedEvent } from "./nostr.ts";
-import { Relay } from "./relay.ts";
+import type { SignedEvent } from "./nostr.ts";
+import type { BoardRelay } from "./relay.ts";
 
 export interface Lane {
   address: string;
@@ -198,7 +198,7 @@ export const cardOrder = (a: Card, b: Card) => {
 
 // --- fetching ---
 
-export async function fetchBoard(relay: Relay, myPubkey: string): Promise<BoardData> {
+export async function fetchBoard(relay: BoardRelay, myPubkey: string): Promise<BoardData> {
   const repoEvents = latestPerCoord(
     await relay.query([{ kinds: [K.KIND_REPO_ANNOUNCEMENT], limit: 200 }]),
   );
@@ -258,7 +258,7 @@ export async function fetchBoard(relay: Relay, myPubkey: string): Promise<BoardD
   return { lanes, cards, agents, names };
 }
 
-async function fetchNames(relay: Relay, pubkeys: string[]): Promise<Map<string, string>> {
+async function fetchNames(relay: BoardRelay, pubkeys: string[]): Promise<Map<string, string>> {
   const names = new Map<string, string>();
   if (!pubkeys.length) return names;
   const events = await relay.query([{ kinds: [K.KIND_PROFILE], authors: pubkeys, limit: 500 }]);
@@ -274,7 +274,7 @@ async function fetchNames(relay: Relay, pubkeys: string[]): Promise<Map<string, 
   return names;
 }
 
-async function fetchAgents(relay: Relay, myPubkey: string, lanes: Lane[]): Promise<Agent[]> {
+async function fetchAgents(relay: BoardRelay, myPubkey: string, lanes: Lane[]): Promise<Agent[]> {
   const me = myPubkey.toLowerCase();
   const found = new Map<string, Agent>();
   const add = (pk: string | undefined, name?: string) => {
@@ -346,47 +346,46 @@ function statusTags(card: Card, lane: Lane, extra: string[][]): string[][] {
 }
 
 export async function createCard(
-  relay: Relay, signer: Signer, lane: Lane,
+  relay: BoardRelay, lane: Lane,
   subject: string, body: string, labels: string[],
   syncAgentName?: string,
 ): Promise<void> {
   const tags: string[][] = [["a", lane.address], ["p", lane.owner], ["subject", subject]];
   for (const label of labels) tags.push(["t", label]);
-  const issue = signer.signEvent(K.KIND_GIT_ISSUE, tags, body);
-  await relay.submit(issue);
+  const issueId = await relay.publish(K.KIND_GIT_ISSUE, tags, body);
 
   // synced lane: ask the sync agent to mirror the new card to GitHub
   const slug = lane.githubUrl ? githubSlug(lane.githubUrl) : null;
   if (lane.syncAgent && lane.channelId && slug) {
     const content =
       `@${syncAgentName ?? "sync-agent"} new card in ${lane.name}: **${subject}** ` +
-      `(issue \`${issue.id}\`).\n` +
-      `Mirror it to GitHub (\`${slug}\`): read it with \`buzz issues get --event ${issue.id}\`, ` +
+      `(issue \`${issueId}\`).\n` +
+      `Mirror it to GitHub (\`${slug}\`): read it with \`buzz issues get --event ${issueId}\`, ` +
       `create the matching GitHub issue with \`gh issue create -R ${slug}\` and include ` +
-      `\`buzz:${issue.id}\` in the GitHub issue body, then record the cross-link with ` +
-      `\`buzz issues status --issue ${issue.id} --status open --content "GitHub: <github-issue-url>"\`. ` +
+      `\`buzz:${issueId}\` in the GitHub issue body, then record the cross-link with ` +
+      `\`buzz issues status --issue ${issueId} --status open --content "GitHub: <github-issue-url>"\`. ` +
       `Skip if a GitHub issue containing that marker already exists.`;
-    await relay.submit(signer.signEvent(
+    await relay.publish(
       K.KIND_STREAM_MESSAGE,
       [["h", lane.channelId], ["p", lane.syncAgent]],
       content,
-    ));
+    );
   }
 }
 
 export async function moveCard(
-  relay: Relay, signer: Signer, lane: Lane, card: Card,
+  relay: BoardRelay, lane: Lane, card: Card,
   column: Column, neighbors: { before: Card | null; after: Card | null },
 ): Promise<void> {
   const { kind, labels } = COLUMN_TO_STATUS[column];
   const rank = rankBetween(neighbors.before?.rank ?? "", neighbors.after?.rank ?? "");
   const extra: string[][] = labels.map((l) => ["t", l]);
   extra.push(["rank", rank]);
-  await relay.submit(signer.signEvent(kind, statusTags(card, lane, extra), ""));
+  await relay.publish(kind, statusTags(card, lane, extra), "");
 }
 
 export async function assignCard(
-  relay: Relay, signer: Signer, lane: Lane, card: Card,
+  relay: BoardRelay, lane: Lane, card: Card,
   assignee: string, agentName: string, dispatch: boolean, myName: string,
 ): Promise<void> {
   const extra: string[][] = [["assignee", assignee]];
@@ -401,17 +400,16 @@ export async function assignCard(
       `for human sign-off; don't close it yourself. If you're blocked, set \`--status draft\` — ` +
       `the card is flagged as blocked for human review — and explain in this thread what you need. ` +
       `(assigned by ${myName})`;
-    const msg = signer.signEvent(
+    const messageId = await relay.publish(
       K.KIND_STREAM_MESSAGE,
       [["h", lane.channelId], ["p", assignee]],
       content,
     );
-    await relay.submit(msg);
-    extra.push(["dispatch", msg.id, lane.channelId]);
+    extra.push(["dispatch", messageId, lane.channelId]);
   }
   const { kind, labels } = COLUMN_TO_STATUS[card.column];
   const tags = statusTags(card, lane, labels.map((l): string[] => ["t", l]).concat(extra));
-  await relay.submit(signer.signEvent(kind, tags, ""));
+  await relay.publish(kind, tags, "");
 }
 
 function syncInstruction(
@@ -443,7 +441,7 @@ function syncInstruction(
 }
 
 export async function createLane(
-  relay: Relay, signer: Signer,
+  relay: BoardRelay,
   name: string, description: string, githubUrl: string,
   agentPubkeys: string[], existingChannelId: string | null,
   boardOrigin?: string,
@@ -455,19 +453,19 @@ export async function createLane(
   let channelId = existingChannelId;
   if (!channelId) {
     channelId = crypto.randomUUID();
-    await relay.submit(signer.signEvent(
+    await relay.publish(
       K.KIND_CREATE_CHANNEL,
       [["h", channelId], ["name", name], ["about", `buzzboard lane: ${name}`]],
       "",
-    ));
+    );
     for (const pk of agentPubkeys) {
-      await relay.submit(signer.signEvent(
+      await relay.publish(
         K.KIND_ADD_MEMBER, [["h", channelId], ["p", pk], ["role", "bot"]], "",
-      ));
+      );
     }
     if (boardOrigin) {
-      await addBoardLinkToCanvas(relay, signer, channelId,
-        laneBoardUrl(boardOrigin, { repoId }), signer.pubkey, repoId);
+      await addBoardLinkToCanvas(relay, channelId,
+        laneBoardUrl(boardOrigin, { repoId }), relay.pubkey, repoId);
     }
   }
   const slug = githubUrl ? githubSlug(githubUrl) : null;
@@ -478,15 +476,15 @@ export async function createLane(
     tags.push(["clone", `${githubUrl.replace(/\/+$/, "")}.git`]);
   }
   if (syncAgent && slug) tags.push(["sync-agent", syncAgent]);
-  await relay.submit(signer.signEvent(K.KIND_REPO_ANNOUNCEMENT, tags, ""));
+  await relay.publish(K.KIND_REPO_ANNOUNCEMENT, tags, "");
 
   if (syncAgent && slug) {
-    await relay.submit(signer.signEvent(
+    await relay.publish(
       K.KIND_STREAM_MESSAGE,
       [["h", channelId], ["p", syncAgent]],
       syncInstruction(syncAgentName ?? "sync-agent", name, slug,
-        signer.pubkey, repoId),
-    ));
+        relay.pubkey, repoId),
+    );
   }
 }
 
@@ -531,7 +529,7 @@ export function mergeBoardBlock(current: string, block: string): string {
 }
 
 export async function addBoardLinkToCanvas(
-  relay: Relay, signer: Signer, channelId: string, boardUrl: string,
+  relay: BoardRelay, channelId: string, boardUrl: string,
   owner: string, repoId: string,
 ): Promise<void> {
   const events = await relay.query([
@@ -540,24 +538,24 @@ export async function addBoardLinkToCanvas(
   const current = events[0]?.content ?? "";
   const next = mergeBoardBlock(current, boardCanvasBlock(boardUrl, owner, repoId));
   if (next === current) return;
-  await relay.submit(signer.signEvent(K.KIND_CANVAS, [["h", channelId]], next));
+  await relay.publish(K.KIND_CANVAS, [["h", channelId]], next);
 }
 
 export const laneBoardUrl = (origin: string, lane: { repoId: string }): string =>
   `${origin}/#lane-${lane.repoId}`;
 
 export async function attachChannel(
-  relay: Relay, signer: Signer, lane: Lane, channelId: string,
+  relay: BoardRelay, lane: Lane, channelId: string,
 ): Promise<void> {
   const tags: string[][] = [["d", lane.repoId], ["name", lane.name], ["buzz-channel", channelId]];
   if (lane.description) tags.push(["description", lane.description]);
   if (lane.githubUrl) tags.push(["web", lane.githubUrl]);
   if (lane.syncAgent) tags.push(["sync-agent", lane.syncAgent]);
-  await relay.submit(signer.signEvent(K.KIND_REPO_ANNOUNCEMENT, tags, ""));
+  await relay.publish(K.KIND_REPO_ANNOUNCEMENT, tags, "");
 }
 
 export async function fetchMyChannels(
-  relay: Relay, myPubkey: string,
+  relay: BoardRelay, myPubkey: string,
 ): Promise<{ uuid: string; name: string }[]> {
   const memberships = await relay.query([
     { kinds: [K.KIND_GROUP_MEMBERS], "#p": [myPubkey], limit: 200 },

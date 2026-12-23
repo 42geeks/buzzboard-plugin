@@ -28,7 +28,7 @@ const bundle = await build({
 });
 
 const source = `
-export const inject = ["react", "pages", "host"];
+export const inject = ["react", "pages", "host", "relay", "federatedIdentity"];
 export function apply(ctx) {
   const React = ctx.react;
   ${bundle.outputFiles[0].text}
@@ -41,21 +41,22 @@ export function apply(ctx) {
     return new Response(status === 204 || status === 205 ? null : body, { status });
   }
 
+  const desktop = {
+    relayUrl, request,
+    federatedIdentity: ctx.federatedIdentity,
+    host: ctx.host, relay: ctx.relay
+  };
   ctx.pages.register({
     id: "main",
     title: "Buzzboard",
     primary: true,
     component: function Buzzboard() {
-      const [demo, setDemo] = React.useState(false);
       return React.createElement("div", {
         className: "buzzboard-page",
         style: { height: "100%", width: "100%", overflow: "auto", contain: "paint" }
       },
         React.createElement("style", null, ${JSON.stringify("@scope (.buzzboard-page) {"+css+"}")}),
-        React.createElement(BoardPage.default, {
-          key: String(demo),
-          desktop: { relayUrl, request, demo, setDemo }
-        })
+        React.createElement(BoardPage.default, { desktop })
       );
     }
   });
@@ -64,5 +65,19 @@ export function apply(ctx) {
 await writeFile("plugin.js", source);
 await writeFile("manifest.json", JSON.stringify({
   id: "local.buzzboard", name: "Buzzboard", apiVersion: 1,
-  host: { networkOrigins: [relayUrl] }
+  host: {
+    networkOrigins: [relayUrl],
+    federatedIdentity: {
+      authority: "bb-public",
+      operations: [{ method: "POST", path: "/api/goose/v1/buzz/nostr-identities/current" }]
+    },
+    processes: [
+      { id: "pairings", args: ["auth", "desktop", "list"] },
+      { id: "pair", args: ["auth", "desktop", "pair", "--name", "Buzzboard CLI"] },
+      { id: "query", args: ["raw", "query", "-"] },
+      { id: "publish", args: ["raw", "publish", "--event-json", "-"] }
+    ].map(({ id, args }) => ({
+      id, program: "buzz", bundled: true, args: ["--relay", relayUrl, "--format", "json", ...args]
+    }))
+  }
 }, null, 2) + "\n");

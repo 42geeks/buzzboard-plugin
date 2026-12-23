@@ -5,6 +5,76 @@
   "host": {
     "networkOrigins": [
       "https://buzz.nothropic.com"
+    ],
+    "federatedIdentity": {
+      "authority": "bb-public",
+      "operations": [
+        {
+          "method": "POST",
+          "path": "/api/goose/v1/buzz/nostr-identities/current"
+        }
+      ]
+    },
+    "processes": [
+      {
+        "id": "pairings",
+        "program": "buzz",
+        "bundled": true,
+        "args": [
+          "--relay",
+          "https://buzz.nothropic.com",
+          "--format",
+          "json",
+          "auth",
+          "desktop",
+          "list"
+        ]
+      },
+      {
+        "id": "pair",
+        "program": "buzz",
+        "bundled": true,
+        "args": [
+          "--relay",
+          "https://buzz.nothropic.com",
+          "--format",
+          "json",
+          "auth",
+          "desktop",
+          "pair",
+          "--name",
+          "Buzzboard CLI"
+        ]
+      },
+      {
+        "id": "query",
+        "program": "buzz",
+        "bundled": true,
+        "args": [
+          "--relay",
+          "https://buzz.nothropic.com",
+          "--format",
+          "json",
+          "raw",
+          "query",
+          "-"
+        ]
+      },
+      {
+        "id": "publish",
+        "program": "buzz",
+        "bundled": true,
+        "args": [
+          "--relay",
+          "https://buzz.nothropic.com",
+          "--format",
+          "json",
+          "raw",
+          "publish",
+          "--event-json",
+          "-"
+        ]
+      }
     ]
   }
 }
