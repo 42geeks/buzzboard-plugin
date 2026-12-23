@@ -50,13 +50,13 @@ export function apply(ctx) {
     id: "main",
     title: "Buzzboard",
     primary: true,
+    layout: "workspace",
     component: function Buzzboard() {
-      return React.createElement("div", {
-        className: "buzzboard-page",
-        style: { height: "100%", width: "100%", overflow: "auto", contain: "paint" }
-      },
+      return React.createElement("div", { className: "buzzboard-page" },
         React.createElement("style", null, ${JSON.stringify("@scope (.buzzboard-page) {"+css+"}")}),
-        React.createElement(BoardPage.default, { desktop })
+        React.createElement("div", { className: "buzzboard-scroll" },
+          React.createElement(BoardPage.default, { desktop })
+        )
       );
     }
   });

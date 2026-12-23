@@ -8,10 +8,25 @@ import {
 import type { Session } from "./Board";
 import { BotIcon, GithubIcon, XIcon } from "./Icons";
 
-function Overlay({ children, close }: { children: React.ReactNode; close: () => void }) {
+function Overlay({ children, close, onSubmit, actions, error }: {
+  children: React.ReactNode;
+  close: () => void;
+  onSubmit?: React.FormEventHandler<HTMLFormElement>;
+  actions?: React.ReactNode;
+  error?: string | null;
+}) {
+  const content = (
+    <>
+      <div className="modal-content">{children}</div>
+      {error && <div className="error" role="alert">{error}</div>}
+      {actions && <div className="actions">{actions}</div>}
+    </>
+  );
   return (
     <div className="overlay" onClick={(e) => { if (e.target === e.currentTarget) close(); }}>
-      <div className="modal">{children}</div>
+      {onSubmit
+        ? <form className="modal" onSubmit={onSubmit}>{content}</form>
+        : <div className="modal">{content}</div>}
     </div>
   );
 }
@@ -49,18 +64,10 @@ export function NewCardModal({ lane, session, syncAgentName, spinFrom, close, re
   const [closeOriginal, setCloseOriginal] = useState(Boolean(spinFrom));
   const { busy, error, run } = useAction(close, refresh);
   return (
-    <Overlay close={close}>
-      <h2>{spinFrom ? "Spin off a new ticket" : `New card in ${lane.name}`}</h2>
-      {spinFrom && (
-        <p className="muted">
-          Cards are immutable — a sharper ticket replaces editing. The original stays
-          linked via its id in the description.
-        </p>
-      )}
-      {lane.syncAgent && (
-        <p className="muted">This lane is GitHub-synced — the sync agent will be asked to mirror the card.</p>
-      )}
-      <form onSubmit={(e) => {
+    <Overlay
+      close={close}
+      error={error}
+      onSubmit={(e) => {
         e.preventDefault();
         const parsed = labels.split(",").map((l) => l.trim()).filter(Boolean);
         if (needsTriage && !parsed.some((l) => l.toLowerCase() === "triage")) {
@@ -74,31 +81,42 @@ export function NewCardModal({ lane, session, syncAgentName, spinFrom, close, re
               { before: null, after: null });
           }
         });
-      }}>
-        <input autoFocus required placeholder="Title" value={subject}
-               onChange={(e) => setSubject(e.target.value)} />
-        <textarea rows={5} placeholder="Description (markdown)" value={body}
-                  onChange={(e) => setBody(e.target.value)} />
-        <input placeholder="labels, comma-separated" value={labels}
-               onChange={(e) => setLabels(e.target.value)} />
-        <label className="check">
-          <input type="checkbox" checked={needsTriage}
-                 onChange={(e) => setNeedsTriage(e.target.checked)} />
-          Needs triage — start in the Triage column until someone accepts it
-        </label>
-        {spinFrom && (
-          <label className="check">
-            <input type="checkbox" checked={closeOriginal}
-                   onChange={(e) => setCloseOriginal(e.target.checked)} />
-            Close the original card
-          </label>
-        )}
-        {error && <div className="error">{error}</div>}
-        <div className="actions">
+      }}
+      actions={
+        <>
           <button type="button" className="ghost" onClick={close}>Cancel</button>
           <button type="submit" disabled={busy}>{busy ? "Creating…" : "Create"}</button>
-        </div>
-      </form>
+        </>
+      }
+    >
+      <h2>{spinFrom ? "Spin off a new ticket" : `New card in ${lane.name}`}</h2>
+      {spinFrom && (
+        <p className="muted">
+          Cards are immutable — a sharper ticket replaces editing. The original stays
+          linked via its id in the description.
+        </p>
+      )}
+      {lane.syncAgent && (
+        <p className="muted">This lane is GitHub-synced — the sync agent will be asked to mirror the card.</p>
+      )}
+      <input autoFocus required placeholder="Title" value={subject}
+             onChange={(e) => setSubject(e.target.value)} />
+      <textarea rows={5} placeholder="Description (markdown)" value={body}
+                onChange={(e) => setBody(e.target.value)} />
+      <input placeholder="labels, comma-separated" value={labels}
+             onChange={(e) => setLabels(e.target.value)} />
+      <label className="check">
+        <input type="checkbox" checked={needsTriage}
+               onChange={(e) => setNeedsTriage(e.target.checked)} />
+        Needs triage — start in the Triage column until someone accepts it
+      </label>
+      {spinFrom && (
+        <label className="check">
+          <input type="checkbox" checked={closeOriginal}
+                 onChange={(e) => setCloseOriginal(e.target.checked)} />
+          Close the original card
+        </label>
+      )}
     </Overlay>
   );
 }
@@ -118,7 +136,7 @@ export function CardModal({ card, lane, session, agents, nameOf, onDemoThread, o
   const canDispatch = Boolean(lane.channelId);
 
   return (
-    <Overlay close={close}>
+    <Overlay close={close} error={error}>
       <div className="modal-head">
         <h2>{card.subject}</h2>
         <button className="icon-btn" onClick={close} title="Close"><XIcon /></button>
@@ -201,7 +219,6 @@ export function CardModal({ card, lane, session, agents, nameOf, onDemoThread, o
         Post assignment message in the lane channel (wakes the agent)
         {!canDispatch && <span className="error-inline"> — lane has no channel</span>}
       </label>
-      {error && <div className="error">{error}</div>}
     </Overlay>
   );
 }
@@ -220,14 +237,10 @@ export function NewLaneModal({ session, agents, close, refresh, onCreated }: {
   const githubLinked = Boolean(githubSlug(githubUrl.trim() || ""));
   const syncing = githubLinked && syncEnabled && syncAgent;
   return (
-    <Overlay close={() => { if (!busy) close(); }}>
-      <h2>New swimlane</h2>
-      <p className="muted">
-        {session.builderlab
-          ? "Buzz will create an open channel with this name. The lane and its cards will be visible to the community."
-          : "Creates a channel for the lane's discussion and agent dispatch."}
-      </p>
-      <form onSubmit={(e) => {
+    <Overlay
+      close={() => { if (!busy) close(); }}
+      error={error}
+      onSubmit={(e) => {
         e.preventDefault();
         if (busy || !name.trim()) return;
         // the sync agent must be in the lane channel to receive its duties
@@ -239,62 +252,69 @@ export function NewLaneModal({ session, agents, close, refresh, onCreated }: {
             syncing ? agents.find((a) => a.pubkey === syncAgent)?.name : undefined);
           onCreated(warning || "");
         });
-      }}>
-        <input autoFocus required placeholder="Lane name" value={name}
-               onChange={(e) => setName(e.target.value)} />
-        <input placeholder="Description (optional)" value={description}
-               onChange={(e) => setDescription(e.target.value)} />
-        <input placeholder="GitHub repo URL (optional)" value={githubUrl}
-               onChange={(e) => setGithubUrl(e.target.value)} />
-        {githubLinked && (
-          <fieldset>
-            <legend>GitHub sync</legend>
-            <label className="check">
-              <input type="checkbox" checked={syncEnabled}
-                     onChange={(e) => setSyncEnabled(e.target.checked)} />
-              Ask an agent to keep GitHub issues in sync with this lane
-            </label>
-            {syncEnabled && (
-              <>
-                <select value={syncAgent} onChange={(e) => setSyncAgent(e.target.value)}>
-                  <option value="">— pick the sync agent —</option>
-                  {agents.map((a) => (
-                    <option key={a.pubkey} value={a.pubkey}>{a.name} · {a.pubkey.slice(0, 8)}</option>
-                  ))}
-                </select>
-                <p className="muted">
-                  The agent mirrors cards to GitHub issues and back using its own machine's
-                  `gh` login — the board never stores a GitHub token. It'll be added to the
-                  lane channel and briefed there.
-                </p>
-              </>
-            )}
-          </fieldset>
-        )}
-        {agents.length > 0 && (
-          <fieldset>
-            <legend>Staff the lane (adds agents to its channel)</legend>
-            {agents.map((a) => (
-              <label key={a.pubkey} className="check">
-                <input type="checkbox" checked={staff.has(a.pubkey)}
-                       onChange={(e) => {
-                         const next = new Set(staff);
-                         if (e.target.checked) next.add(a.pubkey); else next.delete(a.pubkey);
-                         setStaff(next);
-                       }} />
-                <span className="agent-name"><BotIcon />{a.name}</span>
-              </label>
-            ))}
-          </fieldset>
-        )}
-        {error && <div className="error">{error}</div>}
-        <div className="actions">
+      }}
+      actions={
+        <>
           <button type="button" className="ghost" onClick={close} disabled={busy}>Cancel</button>
           <button type="submit" disabled={busy || !name.trim() || (githubLinked && syncEnabled && !syncAgent)}>
             {busy ? "Creating…" : "Create lane"}
           </button>
-        </div>
-      </form>
+        </>
+      }
+    >
+      <h2>New swimlane</h2>
+      <p className="muted">
+        {session.builderlab
+          ? "Buzz will create an open channel with this name. The lane and its cards will be visible to the community."
+          : "Creates a channel for the lane's discussion and agent dispatch."}
+      </p>
+      <input autoFocus required placeholder="Lane name" value={name}
+             onChange={(e) => setName(e.target.value)} />
+      <input placeholder="Description (optional)" value={description}
+             onChange={(e) => setDescription(e.target.value)} />
+      <input placeholder="GitHub repo URL (optional)" value={githubUrl}
+             onChange={(e) => setGithubUrl(e.target.value)} />
+      {githubLinked && (
+        <fieldset>
+          <legend>GitHub sync</legend>
+          <label className="check">
+            <input type="checkbox" checked={syncEnabled}
+                   onChange={(e) => setSyncEnabled(e.target.checked)} />
+            Ask an agent to keep GitHub issues in sync with this lane
+          </label>
+          {syncEnabled && (
+            <>
+              <select value={syncAgent} onChange={(e) => setSyncAgent(e.target.value)}>
+                <option value="">— pick the sync agent —</option>
+                {agents.map((a) => (
+                  <option key={a.pubkey} value={a.pubkey}>{a.name} · {a.pubkey.slice(0, 8)}</option>
+                ))}
+              </select>
+              <p className="muted">
+                The agent mirrors cards to GitHub issues and back using its own machine's
+                `gh` login — the board never stores a GitHub token. It'll be added to the
+                lane channel and briefed there.
+              </p>
+            </>
+          )}
+        </fieldset>
+      )}
+      {agents.length > 0 && (
+        <fieldset>
+          <legend>Staff the lane (adds agents to its channel)</legend>
+          {agents.map((a) => (
+            <label key={a.pubkey} className="check">
+              <input type="checkbox" checked={staff.has(a.pubkey)}
+                     onChange={(e) => {
+                       const next = new Set(staff);
+                       if (e.target.checked) next.add(a.pubkey); else next.delete(a.pubkey);
+                       setStaff(next);
+                     }} />
+              <span className="agent-name"><BotIcon />{a.name}</span>
+            </label>
+          ))}
+        </fieldset>
+      )}
     </Overlay>
   );
 }
@@ -347,7 +367,23 @@ export function AttachChannelModal({ lane, session, close, refresh }: {
       .catch(() => setChannels([]));
   }, [session]);
   return (
-    <Overlay close={close}>
+    <Overlay
+      close={close}
+      error={error}
+      actions={
+        <>
+          <button className="ghost" onClick={close}>Cancel</button>
+          <button disabled={busy || !choice}
+                  onClick={() => run(async () => {
+                    await attachChannel(session.relay, lane, choice);
+                    await addBoardLinkToCanvas(session.relay, choice,
+                      laneBoardUrl(window.location.origin, lane), lane.owner, lane.repoId);
+                  })}>
+            Attach
+          </button>
+        </>
+      }
+    >
       <h2>Attach a channel to {lane.name}</h2>
       <p className="muted">
         Dispatch messages and agent threads for this lane will live in the chosen channel.
@@ -358,18 +394,6 @@ export function AttachChannelModal({ lane, session, close, refresh }: {
           {channels.map((c) => <option key={c.uuid} value={c.uuid}>#{c.name}</option>)}
         </select>
       )}
-      {error && <div className="error">{error}</div>}
-      <div className="actions">
-        <button className="ghost" onClick={close}>Cancel</button>
-        <button disabled={busy || !choice}
-                onClick={() => run(async () => {
-                  await attachChannel(session.relay, lane, choice);
-                  await addBoardLinkToCanvas(session.relay, choice,
-                    laneBoardUrl(window.location.origin, lane), lane.owner, lane.repoId);
-                })}>
-          Attach
-        </button>
-      </div>
     </Overlay>
   );
 }

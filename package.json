@@ -1,6 +1,6 @@
 {
   "name": "@42geeks/buzzboard-plugin",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "description": "Buzzboard for the Nothropic community in Buzz Desktop",
   "license": "MIT",

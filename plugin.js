@@ -609,10 +609,11 @@ ${block}
 
   // src/Modals.tsx
   var import_react = __toESM(require_react(), 1);
-  function Overlay({ children, close }) {
+  function Overlay({ children, close, onSubmit, actions, error }) {
+    const content = /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "modal-content" }, children), error && /* @__PURE__ */ React.createElement("div", { className: "error", role: "alert" }, error), actions && /* @__PURE__ */ React.createElement("div", { className: "actions" }, actions));
     return /* @__PURE__ */ React.createElement("div", { className: "overlay", onClick: (e) => {
       if (e.target === e.currentTarget) close();
-    } }, /* @__PURE__ */ React.createElement("div", { className: "modal" }, children));
+    } }, onSubmit ? /* @__PURE__ */ React.createElement("form", { className: "modal", onSubmit }, content) : /* @__PURE__ */ React.createElement("div", { className: "modal" }, content));
   }
   function useAction(close, refresh) {
     const [busy, setBusy] = (0, import_react.useState)(false);
@@ -643,70 +644,86 @@ What's needed:
     const [needsTriage, setNeedsTriage] = (0, import_react.useState)(Boolean(spinFrom));
     const [closeOriginal, setCloseOriginal] = (0, import_react.useState)(Boolean(spinFrom));
     const { busy, error, run: run2 } = useAction(close, refresh);
-    return /* @__PURE__ */ React.createElement(Overlay, { close }, /* @__PURE__ */ React.createElement("h2", null, spinFrom ? "Spin off a new ticket" : `New card in ${lane.name}`), spinFrom && /* @__PURE__ */ React.createElement("p", { className: "muted" }, "Cards are immutable \u2014 a sharper ticket replaces editing. The original stays linked via its id in the description."), lane.syncAgent && /* @__PURE__ */ React.createElement("p", { className: "muted" }, "This lane is GitHub-synced \u2014 the sync agent will be asked to mirror the card."), /* @__PURE__ */ React.createElement("form", { onSubmit: (e) => {
-      e.preventDefault();
-      const parsed = labels.split(",").map((l) => l.trim()).filter(Boolean);
-      if (needsTriage && !parsed.some((l) => l.toLowerCase() === "triage")) {
-        parsed.push("triage");
-      }
-      run2(async () => {
-        await createCard(
-          session.relay,
-          lane,
-          subject.trim(),
-          body,
-          parsed,
-          syncAgentName
-        );
-        if (spinFrom && closeOriginal) {
-          await moveCard(
-            session.relay,
-            lane,
-            spinFrom,
-            "closed",
-            { before: null, after: null }
-          );
+    return /* @__PURE__ */ React.createElement(
+      Overlay,
+      {
+        close,
+        error,
+        onSubmit: (e) => {
+          e.preventDefault();
+          const parsed = labels.split(",").map((l) => l.trim()).filter(Boolean);
+          if (needsTriage && !parsed.some((l) => l.toLowerCase() === "triage")) {
+            parsed.push("triage");
+          }
+          run2(async () => {
+            await createCard(
+              session.relay,
+              lane,
+              subject.trim(),
+              body,
+              parsed,
+              syncAgentName
+            );
+            if (spinFrom && closeOriginal) {
+              await moveCard(
+                session.relay,
+                lane,
+                spinFrom,
+                "closed",
+                { before: null, after: null }
+              );
+            }
+          });
+        },
+        actions: /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("button", { type: "button", className: "ghost", onClick: close }, "Cancel"), /* @__PURE__ */ React.createElement("button", { type: "submit", disabled: busy }, busy ? "Creating\u2026" : "Create"))
+      },
+      /* @__PURE__ */ React.createElement("h2", null, spinFrom ? "Spin off a new ticket" : `New card in ${lane.name}`),
+      spinFrom && /* @__PURE__ */ React.createElement("p", { className: "muted" }, "Cards are immutable \u2014 a sharper ticket replaces editing. The original stays linked via its id in the description."),
+      lane.syncAgent && /* @__PURE__ */ React.createElement("p", { className: "muted" }, "This lane is GitHub-synced \u2014 the sync agent will be asked to mirror the card."),
+      /* @__PURE__ */ React.createElement(
+        "input",
+        {
+          autoFocus: true,
+          required: true,
+          placeholder: "Title",
+          value: subject,
+          onChange: (e) => setSubject(e.target.value)
         }
-      });
-    } }, /* @__PURE__ */ React.createElement(
-      "input",
-      {
-        autoFocus: true,
-        required: true,
-        placeholder: "Title",
-        value: subject,
-        onChange: (e) => setSubject(e.target.value)
-      }
-    ), /* @__PURE__ */ React.createElement(
-      "textarea",
-      {
-        rows: 5,
-        placeholder: "Description (markdown)",
-        value: body,
-        onChange: (e) => setBody(e.target.value)
-      }
-    ), /* @__PURE__ */ React.createElement(
-      "input",
-      {
-        placeholder: "labels, comma-separated",
-        value: labels,
-        onChange: (e) => setLabels(e.target.value)
-      }
-    ), /* @__PURE__ */ React.createElement("label", { className: "check" }, /* @__PURE__ */ React.createElement(
-      "input",
-      {
-        type: "checkbox",
-        checked: needsTriage,
-        onChange: (e) => setNeedsTriage(e.target.checked)
-      }
-    ), "Needs triage \u2014 start in the Triage column until someone accepts it"), spinFrom && /* @__PURE__ */ React.createElement("label", { className: "check" }, /* @__PURE__ */ React.createElement(
-      "input",
-      {
-        type: "checkbox",
-        checked: closeOriginal,
-        onChange: (e) => setCloseOriginal(e.target.checked)
-      }
-    ), "Close the original card"), error && /* @__PURE__ */ React.createElement("div", { className: "error" }, error), /* @__PURE__ */ React.createElement("div", { className: "actions" }, /* @__PURE__ */ React.createElement("button", { type: "button", className: "ghost", onClick: close }, "Cancel"), /* @__PURE__ */ React.createElement("button", { type: "submit", disabled: busy }, busy ? "Creating\u2026" : "Create"))));
+      ),
+      /* @__PURE__ */ React.createElement(
+        "textarea",
+        {
+          rows: 5,
+          placeholder: "Description (markdown)",
+          value: body,
+          onChange: (e) => setBody(e.target.value)
+        }
+      ),
+      /* @__PURE__ */ React.createElement(
+        "input",
+        {
+          placeholder: "labels, comma-separated",
+          value: labels,
+          onChange: (e) => setLabels(e.target.value)
+        }
+      ),
+      /* @__PURE__ */ React.createElement("label", { className: "check" }, /* @__PURE__ */ React.createElement(
+        "input",
+        {
+          type: "checkbox",
+          checked: needsTriage,
+          onChange: (e) => setNeedsTriage(e.target.checked)
+        }
+      ), "Needs triage \u2014 start in the Triage column until someone accepts it"),
+      spinFrom && /* @__PURE__ */ React.createElement("label", { className: "check" }, /* @__PURE__ */ React.createElement(
+        "input",
+        {
+          type: "checkbox",
+          checked: closeOriginal,
+          onChange: (e) => setCloseOriginal(e.target.checked)
+        }
+      ), "Close the original card")
+    );
   }
   function CardModal({ card, lane, session, agents, nameOf, onDemoThread, onSpinOff, close, refresh }) {
     const [column, setColumn] = (0, import_react.useState)(card.column);
@@ -714,7 +731,7 @@ What's needed:
     const [dispatch, setDispatch] = (0, import_react.useState)(true);
     const { busy, error, run: run2 } = useAction(close, refresh);
     const canDispatch = Boolean(lane.channelId);
-    return /* @__PURE__ */ React.createElement(Overlay, { close }, /* @__PURE__ */ React.createElement("div", { className: "modal-head" }, /* @__PURE__ */ React.createElement("h2", null, card.subject), /* @__PURE__ */ React.createElement("button", { className: "icon-btn", onClick: close, title: "Close" }, /* @__PURE__ */ React.createElement(XIcon, null))), /* @__PURE__ */ React.createElement("p", { className: "muted mono" }, card.id.slice(0, 16), "\u2026 \xB7 ", lane.name, " \xB7 by ", nameOf(card.author)), card.blocked && /* @__PURE__ */ React.createElement("div", { className: "notice" }, /* @__PURE__ */ React.createElement("strong", null, "\u26A0 The agent is blocked"), " and needs your input.", " ", card.threadLink && /* @__PURE__ */ React.createElement(React.Fragment, null, "Read its report and reply in", " ", onDemoThread ? /* @__PURE__ */ React.createElement("a", { href: "#thread", onClick: (e) => {
+    return /* @__PURE__ */ React.createElement(Overlay, { close, error }, /* @__PURE__ */ React.createElement("div", { className: "modal-head" }, /* @__PURE__ */ React.createElement("h2", null, card.subject), /* @__PURE__ */ React.createElement("button", { className: "icon-btn", onClick: close, title: "Close" }, /* @__PURE__ */ React.createElement(XIcon, null))), /* @__PURE__ */ React.createElement("p", { className: "muted mono" }, card.id.slice(0, 16), "\u2026 \xB7 ", lane.name, " \xB7 by ", nameOf(card.author)), card.blocked && /* @__PURE__ */ React.createElement("div", { className: "notice" }, /* @__PURE__ */ React.createElement("strong", null, "\u26A0 The agent is blocked"), " and needs your input.", " ", card.threadLink && /* @__PURE__ */ React.createElement(React.Fragment, null, "Read its report and reply in", " ", onDemoThread ? /* @__PURE__ */ React.createElement("a", { href: "#thread", onClick: (e) => {
       e.preventDefault();
       onDemoThread(card);
     } }, "the Buzz thread") : /* @__PURE__ */ React.createElement("a", { href: card.threadLink }, "the Buzz thread"), " \u2014 "), "or", " ", /* @__PURE__ */ React.createElement("a", { href: "#spin-off", onClick: (e) => {
@@ -762,7 +779,7 @@ What's needed:
         disabled: !canDispatch,
         onChange: (e) => setDispatch(e.target.checked)
       }
-    ), "Post assignment message in the lane channel (wakes the agent)", !canDispatch && /* @__PURE__ */ React.createElement("span", { className: "error-inline" }, " \u2014 lane has no channel")), error && /* @__PURE__ */ React.createElement("div", { className: "error" }, error));
+    ), "Post assignment message in the lane channel (wakes the agent)", !canDispatch && /* @__PURE__ */ React.createElement("span", { className: "error-inline" }, " \u2014 lane has no channel")));
   }
   function NewLaneModal({ session, agents, close, refresh, onCreated }) {
     const [name, setName] = (0, import_react.useState)("");
@@ -774,69 +791,84 @@ What's needed:
     const { busy, error, run: run2 } = useAction(close, refresh);
     const githubLinked = Boolean(githubSlug(githubUrl.trim() || ""));
     const syncing = githubLinked && syncEnabled && syncAgent;
-    return /* @__PURE__ */ React.createElement(Overlay, { close: () => {
-      if (!busy) close();
-    } }, /* @__PURE__ */ React.createElement("h2", null, "New swimlane"), /* @__PURE__ */ React.createElement("p", { className: "muted" }, session.builderlab ? "Buzz will create an open channel with this name. The lane and its cards will be visible to the community." : "Creates a channel for the lane's discussion and agent dispatch."), /* @__PURE__ */ React.createElement("form", { onSubmit: (e) => {
-      e.preventDefault();
-      if (busy || !name.trim()) return;
-      const staffed = syncing ? new Set(staff).add(syncAgent) : staff;
-      run2(async () => {
-        const warning = await createLane(
-          session.relay,
-          name.trim(),
-          description.trim(),
-          githubUrl.trim(),
-          [...staffed],
-          null,
-          "https://oloapiu.github.io/buzzboard",
-          syncing ? syncAgent : null,
-          syncing ? agents.find((a) => a.pubkey === syncAgent)?.name : void 0
-        );
-        onCreated(warning || "");
-      });
-    } }, /* @__PURE__ */ React.createElement(
-      "input",
+    return /* @__PURE__ */ React.createElement(
+      Overlay,
       {
-        autoFocus: true,
-        required: true,
-        placeholder: "Lane name",
-        value: name,
-        onChange: (e) => setName(e.target.value)
-      }
-    ), /* @__PURE__ */ React.createElement(
-      "input",
-      {
-        placeholder: "Description (optional)",
-        value: description,
-        onChange: (e) => setDescription(e.target.value)
-      }
-    ), /* @__PURE__ */ React.createElement(
-      "input",
-      {
-        placeholder: "GitHub repo URL (optional)",
-        value: githubUrl,
-        onChange: (e) => setGithubUrl(e.target.value)
-      }
-    ), githubLinked && /* @__PURE__ */ React.createElement("fieldset", null, /* @__PURE__ */ React.createElement("legend", null, "GitHub sync"), /* @__PURE__ */ React.createElement("label", { className: "check" }, /* @__PURE__ */ React.createElement(
-      "input",
-      {
-        type: "checkbox",
-        checked: syncEnabled,
-        onChange: (e) => setSyncEnabled(e.target.checked)
-      }
-    ), "Ask an agent to keep GitHub issues in sync with this lane"), syncEnabled && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("select", { value: syncAgent, onChange: (e) => setSyncAgent(e.target.value) }, /* @__PURE__ */ React.createElement("option", { value: "" }, "\u2014 pick the sync agent \u2014"), agents.map((a) => /* @__PURE__ */ React.createElement("option", { key: a.pubkey, value: a.pubkey }, a.name, " \xB7 ", a.pubkey.slice(0, 8)))), /* @__PURE__ */ React.createElement("p", { className: "muted" }, "The agent mirrors cards to GitHub issues and back using its own machine's `gh` login \u2014 the board never stores a GitHub token. It'll be added to the lane channel and briefed there."))), agents.length > 0 && /* @__PURE__ */ React.createElement("fieldset", null, /* @__PURE__ */ React.createElement("legend", null, "Staff the lane (adds agents to its channel)"), agents.map((a) => /* @__PURE__ */ React.createElement("label", { key: a.pubkey, className: "check" }, /* @__PURE__ */ React.createElement(
-      "input",
-      {
-        type: "checkbox",
-        checked: staff.has(a.pubkey),
-        onChange: (e) => {
-          const next = new Set(staff);
-          if (e.target.checked) next.add(a.pubkey);
-          else next.delete(a.pubkey);
-          setStaff(next);
+        close: () => {
+          if (!busy) close();
+        },
+        error,
+        onSubmit: (e) => {
+          e.preventDefault();
+          if (busy || !name.trim()) return;
+          const staffed = syncing ? new Set(staff).add(syncAgent) : staff;
+          run2(async () => {
+            const warning = await createLane(
+              session.relay,
+              name.trim(),
+              description.trim(),
+              githubUrl.trim(),
+              [...staffed],
+              null,
+              "https://oloapiu.github.io/buzzboard",
+              syncing ? syncAgent : null,
+              syncing ? agents.find((a) => a.pubkey === syncAgent)?.name : void 0
+            );
+            onCreated(warning || "");
+          });
+        },
+        actions: /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("button", { type: "button", className: "ghost", onClick: close, disabled: busy }, "Cancel"), /* @__PURE__ */ React.createElement("button", { type: "submit", disabled: busy || !name.trim() || githubLinked && syncEnabled && !syncAgent }, busy ? "Creating\u2026" : "Create lane"))
+      },
+      /* @__PURE__ */ React.createElement("h2", null, "New swimlane"),
+      /* @__PURE__ */ React.createElement("p", { className: "muted" }, session.builderlab ? "Buzz will create an open channel with this name. The lane and its cards will be visible to the community." : "Creates a channel for the lane's discussion and agent dispatch."),
+      /* @__PURE__ */ React.createElement(
+        "input",
+        {
+          autoFocus: true,
+          required: true,
+          placeholder: "Lane name",
+          value: name,
+          onChange: (e) => setName(e.target.value)
         }
-      }
-    ), /* @__PURE__ */ React.createElement("span", { className: "agent-name" }, /* @__PURE__ */ React.createElement(BotIcon, null), a.name)))), error && /* @__PURE__ */ React.createElement("div", { className: "error" }, error), /* @__PURE__ */ React.createElement("div", { className: "actions" }, /* @__PURE__ */ React.createElement("button", { type: "button", className: "ghost", onClick: close, disabled: busy }, "Cancel"), /* @__PURE__ */ React.createElement("button", { type: "submit", disabled: busy || !name.trim() || githubLinked && syncEnabled && !syncAgent }, busy ? "Creating\u2026" : "Create lane"))));
+      ),
+      /* @__PURE__ */ React.createElement(
+        "input",
+        {
+          placeholder: "Description (optional)",
+          value: description,
+          onChange: (e) => setDescription(e.target.value)
+        }
+      ),
+      /* @__PURE__ */ React.createElement(
+        "input",
+        {
+          placeholder: "GitHub repo URL (optional)",
+          value: githubUrl,
+          onChange: (e) => setGithubUrl(e.target.value)
+        }
+      ),
+      githubLinked && /* @__PURE__ */ React.createElement("fieldset", null, /* @__PURE__ */ React.createElement("legend", null, "GitHub sync"), /* @__PURE__ */ React.createElement("label", { className: "check" }, /* @__PURE__ */ React.createElement(
+        "input",
+        {
+          type: "checkbox",
+          checked: syncEnabled,
+          onChange: (e) => setSyncEnabled(e.target.checked)
+        }
+      ), "Ask an agent to keep GitHub issues in sync with this lane"), syncEnabled && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("select", { value: syncAgent, onChange: (e) => setSyncAgent(e.target.value) }, /* @__PURE__ */ React.createElement("option", { value: "" }, "\u2014 pick the sync agent \u2014"), agents.map((a) => /* @__PURE__ */ React.createElement("option", { key: a.pubkey, value: a.pubkey }, a.name, " \xB7 ", a.pubkey.slice(0, 8)))), /* @__PURE__ */ React.createElement("p", { className: "muted" }, "The agent mirrors cards to GitHub issues and back using its own machine's `gh` login \u2014 the board never stores a GitHub token. It'll be added to the lane channel and briefed there."))),
+      agents.length > 0 && /* @__PURE__ */ React.createElement("fieldset", null, /* @__PURE__ */ React.createElement("legend", null, "Staff the lane (adds agents to its channel)"), agents.map((a) => /* @__PURE__ */ React.createElement("label", { key: a.pubkey, className: "check" }, /* @__PURE__ */ React.createElement(
+        "input",
+        {
+          type: "checkbox",
+          checked: staff.has(a.pubkey),
+          onChange: (e) => {
+            const next = new Set(staff);
+            if (e.target.checked) next.add(a.pubkey);
+            else next.delete(a.pubkey);
+            setStaff(next);
+          }
+        }
+      ), /* @__PURE__ */ React.createElement("span", { className: "agent-name" }, /* @__PURE__ */ React.createElement(BotIcon, null), a.name))))
+    );
   }
   function DemoThreadModal({ card, nameOf, close }) {
     const agent = nameOf(card.assignee) || "the agent";
@@ -849,23 +881,33 @@ What's needed:
     (0, import_react.useEffect)(() => {
       fetchMyChannels(session.relay, session.relay.pubkey).then(setChannels).catch(() => setChannels([]));
     }, [session]);
-    return /* @__PURE__ */ React.createElement(Overlay, { close }, /* @__PURE__ */ React.createElement("h2", null, "Attach a channel to ", lane.name), /* @__PURE__ */ React.createElement("p", { className: "muted" }, "Dispatch messages and agent threads for this lane will live in the chosen channel."), channels === null ? /* @__PURE__ */ React.createElement("p", { className: "muted" }, "Loading channels\u2026") : /* @__PURE__ */ React.createElement("select", { value: choice, onChange: (e) => setChoice(e.target.value) }, /* @__PURE__ */ React.createElement("option", { value: "" }, "\u2014 pick a channel \u2014"), channels.map((c) => /* @__PURE__ */ React.createElement("option", { key: c.uuid, value: c.uuid }, "#", c.name))), error && /* @__PURE__ */ React.createElement("div", { className: "error" }, error), /* @__PURE__ */ React.createElement("div", { className: "actions" }, /* @__PURE__ */ React.createElement("button", { className: "ghost", onClick: close }, "Cancel"), /* @__PURE__ */ React.createElement(
-      "button",
+    return /* @__PURE__ */ React.createElement(
+      Overlay,
       {
-        disabled: busy || !choice,
-        onClick: () => run2(async () => {
-          await attachChannel(session.relay, lane, choice);
-          await addBoardLinkToCanvas(
-            session.relay,
-            choice,
-            laneBoardUrl("https://oloapiu.github.io/buzzboard", lane),
-            lane.owner,
-            lane.repoId
-          );
-        })
+        close,
+        error,
+        actions: /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("button", { className: "ghost", onClick: close }, "Cancel"), /* @__PURE__ */ React.createElement(
+          "button",
+          {
+            disabled: busy || !choice,
+            onClick: () => run2(async () => {
+              await attachChannel(session.relay, lane, choice);
+              await addBoardLinkToCanvas(
+                session.relay,
+                choice,
+                laneBoardUrl("https://oloapiu.github.io/buzzboard", lane),
+                lane.owner,
+                lane.repoId
+              );
+            })
+          },
+          "Attach"
+        ))
       },
-      "Attach"
-    )));
+      /* @__PURE__ */ React.createElement("h2", null, "Attach a channel to ", lane.name),
+      /* @__PURE__ */ React.createElement("p", { className: "muted" }, "Dispatch messages and agent threads for this lane will live in the chosen channel."),
+      channels === null ? /* @__PURE__ */ React.createElement("p", { className: "muted" }, "Loading channels\u2026") : /* @__PURE__ */ React.createElement("select", { value: choice, onChange: (e) => setChoice(e.target.value) }, /* @__PURE__ */ React.createElement("option", { value: "" }, "\u2014 pick a channel \u2014"), channels.map((c) => /* @__PURE__ */ React.createElement("option", { key: c.uuid, value: c.uuid }, "#", c.name)))
+    );
   }
 
   // src/Board.tsx
@@ -4029,13 +4071,13 @@ What's needed:
     id: "main",
     title: "Buzzboard",
     primary: true,
+    layout: "workspace",
     component: function Buzzboard() {
-      return React.createElement("div", {
-        className: "buzzboard-page",
-        style: { height: "100%", width: "100%", overflow: "auto", contain: "paint" }
-      },
-        React.createElement("style", null, "@scope (.buzzboard-page) {/* Catppuccin Latte / Macchiato with mauve primary — mirrors buzz desktop's\n   theme tokens (desktop/src/shared/styles/globals/theme.css). */\n\n:scope {\n  --radius: 0.625rem;\n  /* Latte */\n  --background: hsl(220 23% 95%);\n  --surface: hsl(220 22% 92%);          /* mantle — lanes, topbar, modals */\n  --card: hsl(220 40% 98.5%);           /* elevated card face */\n  --well: hsl(223 16% 88%);             /* column wells */\n  --foreground: hsl(234 16% 35%);\n  --muted-foreground: hsl(233 13% 47%);\n  --faint-foreground: hsl(232 10% 58%);\n  --border: hsl(225 14% 80%);\n  --border-strong: hsl(225 14% 70%);\n  --primary: hsl(266 85% 58%);          /* mauve */\n  --primary-soft: hsl(266 85% 58% / 0.11);\n  --primary-foreground: hsl(220 23% 95%);\n  --destructive: hsl(347 87% 44%);\n  --destructive-soft: hsl(347 87% 44% / 0.1);\n  --green: hsl(109 58% 40%);\n  --yellow: hsl(35 77% 49%);\n  --blue: hsl(220 91% 54%);\n  --overlay: hsl(228 11% 65%);\n  --shadow-card: 0 1px 2px hsl(234 16% 35% / 0.08), 0 1px 1px hsl(234 16% 35% / 0.05);\n  --shadow-card-hover: 0 3px 8px hsl(234 16% 35% / 0.14), 0 1px 2px hsl(234 16% 35% / 0.08);\n  --shadow-modal: 0 20px 50px hsl(234 16% 25% / 0.3);\n}\n\n@media (prefers-color-scheme: dark) {\n  :scope {\n    /* Macchiato */\n    --background: hsl(232 23% 18%);\n    --surface: hsl(233 23% 15%);\n    --card: hsl(230 19% 26%);\n    --well: hsl(231 23% 16%);\n    --foreground: hsl(227 68% 88%);\n    --muted-foreground: hsl(228 39% 73%);\n    --faint-foreground: hsl(228 24% 60%);\n    --border: hsl(230 19% 30%);\n    --border-strong: hsl(230 17% 40%);\n    --primary: hsl(267 83% 80%);\n    --primary-soft: hsl(267 83% 80% / 0.14);\n    --primary-foreground: hsl(232 23% 18%);\n    --destructive: hsl(351 74% 73%);\n    --destructive-soft: hsl(351 74% 73% / 0.14);\n    --green: hsl(105 48% 72%);\n    --yellow: hsl(40 70% 78%);\n    --blue: hsl(220 83% 75%);\n    --overlay: hsl(230 12% 49%);\n    --shadow-card: 0 1px 2px hsl(232 23% 8% / 0.5);\n    --shadow-card-hover: 0 4px 10px hsl(232 23% 8% / 0.6);\n    --shadow-modal: 0 20px 50px hsl(232 23% 6% / 0.7);\n  }\n}\n\n* { box-sizing: border-box; margin: 0; }\n:scope { color-scheme: light dark; background: var(--background); }\n:scope {\n  font-family: \"Inter Variable\", Inter, \"Avenir Next\", \"Segoe UI\", sans-serif;\n  background: transparent;\n  color: var(--foreground);\n  line-height: 1.45;\n  font-size: 0.9375rem;\n}\n/* brand watermark: the logo masked in foreground ink at whisper opacity,\n   fixed behind everything (html carries the page background so z-index -1\n   still paints above it) */\n:scope::before {\n  content: \"\";\n  position: fixed;\n  right: -3.5rem;\n  bottom: -2.5rem;\n  width: 30rem;\n  height: 19.64rem; /* 840:550 */\n  background: var(--foreground);\n  opacity: 0.03;\n  -webkit-mask: url(\"/icon.svg\") no-repeat center / contain;\n  mask: url(\"/icon.svg\") no-repeat center / contain;\n  pointer-events: none;\n  z-index: -1;\n}\n::selection { background: var(--primary-soft); }\n\n.muted { color: var(--muted-foreground); font-size: 0.84em; }\n.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }\n.center { text-align: center; margin-top: 4rem; }\na { color: var(--primary); }\n\n.error {\n  margin: 0.75rem 1rem; padding: 0.6rem 0.85rem; border-radius: var(--radius);\n  background: var(--destructive-soft); border: 1px solid var(--destructive);\n  color: var(--destructive); font-size: 0.85rem;\n}\n.error-inline { color: var(--destructive); font-size: 0.8rem; }\n.notice {\n  padding: 0.7rem 0.9rem; border-radius: var(--radius);\n  background: var(--destructive-soft); border: 1px solid var(--destructive);\n  color: var(--foreground); font-size: 0.88rem;\n}\n.notice a { color: var(--destructive); font-weight: 600; }\n\nbutton {\n  border: none; border-radius: calc(var(--radius) - 2px); padding: 0.48rem 1rem;\n  cursor: pointer; background: var(--primary); color: var(--primary-foreground);\n  font: inherit; font-size: 0.85rem; font-weight: 500;\n  transition: filter 120ms ease, background 120ms ease;\n}\nbutton:hover:not(:disabled) { filter: brightness(1.08); }\nbutton:disabled { opacity: 0.45; cursor: default; }\nbutton.ghost {\n  background: transparent; color: var(--foreground); border: 1px solid var(--border);\n}\nbutton.ghost:hover:not(:disabled) { background: var(--primary-soft); border-color: var(--border-strong); filter: none; }\n\ninput, textarea, select {\n  width: 100%; padding: 0.5rem 0.7rem; border: 1px solid var(--border);\n  border-radius: calc(var(--radius) - 2px); font: inherit; font-size: 0.88rem;\n  background: var(--card); color: var(--foreground);\n  transition: border-color 120ms ease, box-shadow 120ms ease;\n}\nselect {\n  appearance: none; cursor: pointer; padding-right: 2.1rem;\n  background-image: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%238c8fa1' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E\");\n  background-repeat: no-repeat; background-position: right 0.65rem center;\n}\nselect:hover { border-color: var(--border-strong); }\ninput:focus, textarea:focus, select:focus {\n  outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft);\n}\ninput::placeholder, textarea::placeholder { color: var(--faint-foreground); }\n\n/* --- settings --- */\n.settings { max-width: 26rem; margin: 5rem auto; padding: 0 1rem; }\n.settings h1 { letter-spacing: -0.02em; margin-bottom: 0.25rem; }\n.settings .builderlab-login, .settings form { margin: 1.35rem 0; display: grid; gap: 0.7rem; }\n.settings .builderlab-login button { min-height: 2.65rem; font-weight: 600; }\n.settings .builderlab-login p { line-height: 1.55; }\n.settings .error { margin: 0.75rem 0; }\n.settings details { border-block: 1px solid var(--border); }\n.settings summary { padding: 0.9rem 0; font-size: 0.88rem; cursor: pointer; }\n.settings summary:hover { color: var(--primary); }\n.settings form { margin-top: 0; }\n.settings label { display: grid; gap: 0.35rem; font-size: 0.82rem; color: var(--muted-foreground); font-weight: 500; }\n\n/* --- icons, pills, icon buttons --- */\nsvg { width: 1em; height: 1em; flex-shrink: 0; }\n\n.icon-btn {\n  display: inline-flex; align-items: center; justify-content: center;\n  width: 1.9rem; height: 1.9rem; padding: 0; border-radius: calc(var(--radius) - 3px);\n  background: transparent; border: none; color: var(--faint-foreground);\n  font-size: 1rem; cursor: pointer;\n  transition: color 120ms ease, background 120ms ease;\n}\n.icon-btn:hover { background: var(--primary-soft); color: var(--primary); filter: none; }\n.icon-btn.sm { width: 1.55rem; height: 1.55rem; font-size: 0.85rem; }\n.icon-btn.ok { color: var(--green); }\n\n.pill {\n  display: inline-flex; align-items: center; gap: 0.32rem;\n  padding: 0.18rem 0.65rem; border-radius: 999px; border: none; cursor: pointer;\n  font: inherit; font-size: 0.72rem; font-weight: 500;\n  background: var(--primary-soft); color: var(--primary);\n  transition: filter 120ms ease;\n}\n.pill:hover { filter: brightness(1.12); }\n.pill.warn { background: var(--destructive-soft); color: var(--destructive); }\n.pill svg { font-size: 0.8rem; }\n\n/* --- chrome --- */\n.topbar {\n  position: sticky; top: 0; z-index: 5;\n  display: flex; justify-content: space-between; align-items: center;\n  padding: 0.5rem 1.1rem; background: var(--surface);\n  border-bottom: 1px solid var(--border);\n}\n.brand { display: flex; align-items: center; gap: 0.7rem; min-width: 0; }\n.logo { display: inline-flex; color: var(--primary); }\n.logo svg { width: 1.5rem; height: auto; }\n.brand .logo { margin-right: -0.15rem; }\n.settings-brand { color: var(--primary); margin-bottom: 0.6rem; }\n.settings-brand svg { width: 3.2rem; height: auto; }\n.wordmark { font-weight: 700; font-size: 1.02rem; letter-spacing: -0.02em; }\n.wordmark em { font-style: normal; color: var(--primary); }\n.brand-sep { width: 1px; height: 1.1rem; background: var(--border-strong); }\n.community {\n  display: inline-flex; align-items: center; gap: 0.4rem; min-width: 0;\n  font-size: 0.8rem; color: var(--muted-foreground);\n  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;\n}\n.community svg { color: var(--faint-foreground); font-size: 0.85rem; }\n.topbar-right { display: flex; align-items: center; gap: 0.5rem; }\n.user-chip {\n  padding: 0.2rem 0.7rem; border-radius: 999px; font-size: 0.78rem; font-weight: 500;\n  background: var(--primary-soft); color: var(--primary);\n}\n\n/* --- board --- */\n.board { padding: 1.1rem; display: grid; gap: 1.1rem; }\n.board-toolbar { display: flex; align-items: center; gap: 0.8rem; }\n.search {\n  position: relative; display: flex; align-items: center;\n  width: 100%; max-width: 22rem;\n}\n.search > svg {\n  position: absolute; left: 0.7rem; font-size: 0.9rem;\n  color: var(--faint-foreground); pointer-events: none;\n}\n.search input { padding-left: 2.1rem; padding-right: 2.1rem; }\n.search .icon-btn { position: absolute; right: 0.3rem; }\n.search kbd {\n  position: absolute; right: 0.55rem;\n  padding: 0.05rem 0.42rem; border-radius: 4px;\n  border: 1px solid var(--border); border-bottom-width: 2px;\n  background: var(--well); color: var(--faint-foreground);\n  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.72rem;\n  pointer-events: none;\n}\n.search:focus-within kbd { display: none; }\n.lane {\n  background: var(--surface); border: 1px solid var(--border);\n  border-radius: var(--radius); overflow: hidden;\n}\n.lane-head {\n  display: flex; justify-content: space-between; align-items: center; gap: 1rem;\n  padding: 0.65rem 0.95rem 0.6rem; border-bottom: 1px solid var(--border);\n}\n.lane-info { min-width: 0; }\n.lane-title-row { display: flex; align-items: center; gap: 0.35rem; }\n.lane-name { font-size: 0.95rem; font-weight: 600; letter-spacing: -0.01em; }\n.lane-actions { display: flex; align-items: center; gap: 0.15rem; margin-left: 0.35rem; }\n.lane-desc {\n  margin-top: 0.05rem; font-size: 0.78rem; color: var(--muted-foreground);\n  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;\n}\nbutton.sm { padding: 0.32rem 0.75rem; font-size: 0.78rem; display: inline-flex; align-items: center; gap: 0.35rem; }\nbutton.sm svg { font-size: 0.8rem; }\n\n.columns {\n  display: grid; grid-template-columns: repeat(6, minmax(9.5rem, 1fr));\n  gap: 0.55rem; padding: 0.65rem;\n}\n.column {\n  background: var(--well); border-radius: calc(var(--radius) - 2px);\n  padding: 0.45rem; min-height: 7.5rem; display: flex; flex-direction: column;\n}\n.column-head {\n  display: flex; justify-content: space-between; align-items: center;\n  padding: 0 0.3rem 0.45rem;\n  font-size: 0.68rem; font-weight: 600; text-transform: uppercase;\n  letter-spacing: 0.05em; color: var(--muted-foreground);\n}\n.column-head .count { color: var(--faint-foreground); font-weight: 500; font-variant-numeric: tabular-nums; }\n.dot {\n  display: inline-block; width: 0.5rem; height: 0.5rem; border-radius: 999px;\n  margin-right: 0.35rem; vertical-align: 1px; background: var(--overlay);\n}\n.dot-triage { background: var(--yellow); }\n.dot-in_progress { background: var(--blue); }\n.dot-in_review { background: var(--primary); }\n.dot-done { background: var(--green); }\n\n.cell {\n  display: grid; gap: 0.45rem; align-content: start; flex: 1;\n  border-radius: calc(var(--radius) - 4px); padding: 0.1rem;\n  transition: background 120ms ease, box-shadow 120ms ease;\n}\n.cell.drop-over {\n  background: var(--primary-soft);\n  box-shadow: inset 0 0 0 2px var(--primary);\n}\n\n.card {\n  background: var(--card); border: 1px solid var(--border);\n  border-radius: calc(var(--radius) - 3px); padding: 0.55rem 0.65rem;\n  cursor: grab; font-size: 0.85rem; box-shadow: var(--shadow-card);\n  transition: box-shadow 130ms ease, transform 130ms ease, border-color 130ms ease;\n}\n.card:hover {\n  border-color: var(--border-strong); box-shadow: var(--shadow-card-hover);\n  transform: translateY(-1px);\n}\n.card:active { cursor: grabbing; }\n.card-title { font-weight: 500; line-height: 1.35; }\n.card-meta { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.4rem; align-items: center; }\n.card-meta:empty { display: none; }\n.badge {\n  display: inline-flex; align-items: center; gap: 0.28rem;\n  padding: 0.1rem 0.45rem; border-radius: 5px; font-size: 0.7rem;\n  background: var(--well); color: var(--muted-foreground); text-decoration: none;\n}\n.badge svg { font-size: 0.78rem; }\n.badge.blocked { background: var(--destructive-soft); color: var(--destructive); font-weight: 600; }\n.badge.assignee { background: var(--primary-soft); color: var(--primary); font-weight: 500; margin-left: auto; }\n.card-meta .icon-btn.sm { color: var(--faint-foreground); }\n.card-meta .icon-btn.sm:hover { color: var(--primary); }\n.inline-link { display: flex; align-items: center; gap: 0.45rem; font-size: 0.85rem; color: var(--muted-foreground); }\n.agent-name { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--foreground); }\n.agent-name svg { color: var(--primary); }\n\n.first-lane { justify-self: center; }\n.lane-notice {\n  display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;\n  background: var(--primary-soft); padding: 0.65rem 1rem; border-radius: var(--radius);\n}\n.new-lane {\n  justify-self: start; background: transparent; color: var(--muted-foreground);\n  border: 1.5px dashed var(--border-strong);\n}\n.new-lane:hover:not(:disabled) { color: var(--primary); border-color: var(--primary); background: var(--primary-soft); filter: none; }\n\n/* --- modals --- */\n.overlay {\n  position: fixed; inset: 0; background: hsl(232 23% 8% / 0.45);\n  backdrop-filter: blur(2px);\n  display: flex; align-items: flex-start; justify-content: center;\n  padding: 3.5rem 1rem; overflow-y: auto; z-index: 10;\n}\n.modal {\n  background: var(--surface); border: 1px solid var(--border);\n  border-radius: var(--radius); padding: 1.5rem;\n  width: 100%; max-width: 34rem; display: grid; gap: 0.8rem;\n  box-shadow: var(--shadow-modal);\n  animation: modal-in 140ms ease;\n}\n@keyframes modal-in {\n  from { opacity: 0; transform: translateY(6px) scale(0.99); }\n  to { opacity: 1; transform: none; }\n}\n.modal h2 { font-size: 1.1rem; letter-spacing: -0.01em; }\n.modal form { display: grid; gap: 0.8rem; }\n.modal-head { display: flex; justify-content: space-between; align-items: start; gap: 1rem; }\n.modal .body {\n  background: var(--well); border-radius: calc(var(--radius) - 3px); padding: 0.75rem;\n  font-size: 0.85rem; white-space: pre-wrap; font-family: inherit;\n  max-height: 16rem; overflow-y: auto;\n}\n.row { display: flex; gap: 0.6rem; align-items: end; }\n.row label { flex: 1; display: grid; gap: 0.3rem; font-size: 0.78rem; color: var(--muted-foreground); font-weight: 500; }\n.check { display: flex; gap: 0.5rem; align-items: center; font-size: 0.85rem; color: var(--muted-foreground); }\n.check input { width: auto; accent-color: var(--primary); }\n/* keep fieldset in normal flow — display:grid collapses the legend to\n   min-content width and it wraps word-by-word */\nfieldset {\n  border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px);\n  padding: 0.55rem 0.85rem 0.75rem; min-width: 0;\n}\nfieldset > * + * { margin-top: 0.5rem; }\nlegend {\n  font-size: 0.78rem; color: var(--muted-foreground); font-weight: 500;\n  padding: 0 0.35rem; white-space: nowrap;\n}\n.actions { display: flex; justify-content: flex-end; gap: 0.6rem; }\n\n/* --- demo mode --- */\n.demo-pill { background: var(--yellow); color: var(--background); cursor: help; }\n.demo-invite { margin-top: 1.2rem; text-align: center; }\n.ghost-link {\n  font-size: 0.82rem; color: var(--muted-foreground); text-decoration: none;\n  border: 1px solid var(--border); border-radius: calc(var(--radius) - 3px);\n  padding: 0.32rem 0.75rem;\n}\n.ghost-link:hover { color: var(--primary); border-color: var(--border-strong); }\n.thread { display: grid; gap: 0.55rem; }\n.msg {\n  background: var(--well); border-radius: calc(var(--radius) - 3px);\n  padding: 0.6rem 0.75rem; font-size: 0.86rem; max-width: 92%;\n}\n.msg.me { background: var(--primary-soft); justify-self: end; }\n.msg .who {\n  display: flex; align-items: center; gap: 0.35rem; margin-bottom: 0.2rem;\n  font-size: 0.72rem; font-weight: 600; color: var(--muted-foreground);\n}\n.msg .who svg { color: var(--primary); }\n.explain {\n  border-left: 3px solid var(--primary); background: var(--primary-soft);\n  border-radius: 0 calc(var(--radius) - 3px) calc(var(--radius) - 3px) 0;\n  padding: 0.7rem 0.85rem; font-size: 0.84rem; color: var(--foreground);\n}\n.explain code { font-size: 0.78rem; }\n}"),
-        React.createElement(BoardPage.default, { desktop })
+      return React.createElement("div", { className: "buzzboard-page" },
+        React.createElement("style", null, "@scope (.buzzboard-page) {/* Catppuccin Latte / Macchiato with mauve primary — mirrors buzz desktop's\n   theme tokens (desktop/src/shared/styles/globals/theme.css). */\n\n:scope {\n  --radius: 0.625rem;\n  /* Latte */\n  --background: hsl(220 23% 95%);\n  --surface: hsl(220 22% 92%);          /* mantle — lanes, topbar, modals */\n  --card: hsl(220 40% 98.5%);           /* elevated card face */\n  --well: hsl(223 16% 88%);             /* column wells */\n  --foreground: hsl(234 16% 35%);\n  --muted-foreground: hsl(233 13% 47%);\n  --faint-foreground: hsl(232 10% 58%);\n  --border: hsl(225 14% 80%);\n  --border-strong: hsl(225 14% 70%);\n  --primary: hsl(266 85% 58%);          /* mauve */\n  --primary-soft: hsl(266 85% 58% / 0.11);\n  --primary-foreground: hsl(220 23% 95%);\n  --destructive: hsl(347 87% 44%);\n  --destructive-soft: hsl(347 87% 44% / 0.1);\n  --green: hsl(109 58% 40%);\n  --yellow: hsl(35 77% 49%);\n  --blue: hsl(220 91% 54%);\n  --overlay: hsl(228 11% 65%);\n  --shadow-card: 0 1px 2px hsl(234 16% 35% / 0.08), 0 1px 1px hsl(234 16% 35% / 0.05);\n  --shadow-card-hover: 0 3px 8px hsl(234 16% 35% / 0.14), 0 1px 2px hsl(234 16% 35% / 0.08);\n  --shadow-modal: 0 20px 50px hsl(234 16% 25% / 0.3);\n}\n\n@media (prefers-color-scheme: dark) {\n  :scope {\n    /* Macchiato */\n    --background: hsl(232 23% 18%);\n    --surface: hsl(233 23% 15%);\n    --card: hsl(230 19% 26%);\n    --well: hsl(231 23% 16%);\n    --foreground: hsl(227 68% 88%);\n    --muted-foreground: hsl(228 39% 73%);\n    --faint-foreground: hsl(228 24% 60%);\n    --border: hsl(230 19% 30%);\n    --border-strong: hsl(230 17% 40%);\n    --primary: hsl(267 83% 80%);\n    --primary-soft: hsl(267 83% 80% / 0.14);\n    --primary-foreground: hsl(232 23% 18%);\n    --destructive: hsl(351 74% 73%);\n    --destructive-soft: hsl(351 74% 73% / 0.14);\n    --green: hsl(105 48% 72%);\n    --yellow: hsl(40 70% 78%);\n    --blue: hsl(220 83% 75%);\n    --overlay: hsl(230 12% 49%);\n    --shadow-card: 0 1px 2px hsl(232 23% 8% / 0.5);\n    --shadow-card-hover: 0 4px 10px hsl(232 23% 8% / 0.6);\n    --shadow-modal: 0 20px 50px hsl(232 23% 6% / 0.7);\n  }\n}\n\n* { box-sizing: border-box; margin: 0; }\n/* Keep fixed overlays inside the Buzz workspace, independent of the board scroll. */\n:scope {\n  height: 100%; contain: paint; overflow: clip; container-type: inline-size;\n  color-scheme: light dark;\n}\n.buzzboard-scroll { height: 100%; overflow: auto; }\n.buzzboard-scroll:has(.overlay) { overflow: hidden; }\n:scope {\n  font-family: \"Inter Variable\", Inter, \"Avenir Next\", \"Segoe UI\", sans-serif;\n  background: transparent;\n  color: var(--foreground);\n  line-height: 1.45;\n  font-size: 0.9375rem;\n  overflow-wrap: anywhere;\n}\n/* Brand watermark behind the board. */\n:scope::before {\n  content: \"\";\n  position: fixed;\n  right: -3.5rem;\n  bottom: -2.5rem;\n  width: 30rem;\n  height: 19.64rem; /* 840:550 */\n  background: var(--foreground);\n  opacity: 0.03;\n  -webkit-mask: url(\"/icon.svg\") no-repeat center / contain;\n  mask: url(\"/icon.svg\") no-repeat center / contain;\n  pointer-events: none;\n  z-index: -1;\n}\n::selection { background: var(--primary-soft); }\n\n.muted { color: var(--muted-foreground); font-size: 0.84em; }\n.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }\n.center { text-align: center; margin-top: 4rem; }\na { color: var(--primary); }\n\n.error {\n  margin: 0.75rem 1rem; padding: 0.6rem 0.85rem; border-radius: var(--radius);\n  background: var(--destructive-soft); border: 1px solid var(--destructive);\n  color: var(--destructive); font-size: 0.85rem;\n}\n.error-inline { color: var(--destructive); font-size: 0.8rem; }\n.notice {\n  padding: 0.7rem 0.9rem; border-radius: var(--radius);\n  background: var(--destructive-soft); border: 1px solid var(--destructive);\n  color: var(--foreground); font-size: 0.88rem;\n}\n.notice a { color: var(--destructive); font-weight: 600; }\n\nbutton {\n  border: none; border-radius: calc(var(--radius) - 2px); padding: 0.48rem 1rem;\n  cursor: pointer; background: var(--primary); color: var(--primary-foreground);\n  font: inherit; font-size: 0.85rem; font-weight: 500;\n  transition: filter 120ms ease, background 120ms ease;\n}\nbutton:hover:not(:disabled) { filter: brightness(1.08); }\nbutton:disabled { opacity: 0.45; cursor: default; }\nbutton.ghost {\n  background: transparent; color: var(--foreground); border: 1px solid var(--border);\n}\nbutton.ghost:hover:not(:disabled) { background: var(--primary-soft); border-color: var(--border-strong); filter: none; }\n\ninput, textarea, select {\n  width: 100%; min-width: 0; padding: 0.5rem 0.7rem; border: 1px solid var(--border);\n  border-radius: calc(var(--radius) - 2px); font: inherit; font-size: 0.88rem;\n  background: var(--card); color: var(--foreground);\n  transition: border-color 120ms ease, box-shadow 120ms ease;\n}\ntextarea { resize: vertical; }\nselect {\n  appearance: none; cursor: pointer; padding-right: 2.1rem;\n  background-image: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%238c8fa1' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E\");\n  background-repeat: no-repeat; background-position: right 0.65rem center;\n}\nselect:hover { border-color: var(--border-strong); }\ninput:focus, textarea:focus, select:focus {\n  outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft);\n}\ninput::placeholder, textarea::placeholder { color: var(--faint-foreground); }\n\n/* --- settings --- */\n.settings { max-width: 26rem; margin: 5rem auto; padding: 0 1rem; }\n.settings h1 { letter-spacing: -0.02em; margin-bottom: 0.25rem; }\n.settings .builderlab-login, .settings form { margin: 1.35rem 0; display: grid; gap: 0.7rem; }\n.settings .builderlab-login button { min-height: 2.65rem; font-weight: 600; }\n.settings .builderlab-login p { line-height: 1.55; }\n.settings .error { margin: 0.75rem 0; }\n.settings details { border-block: 1px solid var(--border); }\n.settings summary { padding: 0.9rem 0; font-size: 0.88rem; cursor: pointer; }\n.settings summary:hover { color: var(--primary); }\n.settings form { margin-top: 0; }\n.settings label { display: grid; gap: 0.35rem; font-size: 0.82rem; color: var(--muted-foreground); font-weight: 500; }\n\n/* --- icons, pills, icon buttons --- */\nsvg { width: 1em; height: 1em; flex-shrink: 0; }\n\n.icon-btn {\n  display: inline-flex; align-items: center; justify-content: center;\n  width: 1.9rem; height: 1.9rem; padding: 0; border-radius: calc(var(--radius) - 3px);\n  background: transparent; border: none; color: var(--faint-foreground);\n  font-size: 1rem; cursor: pointer;\n  transition: color 120ms ease, background 120ms ease;\n}\n.icon-btn:hover { background: var(--primary-soft); color: var(--primary); filter: none; }\n.icon-btn.sm { width: 1.55rem; height: 1.55rem; font-size: 0.85rem; }\n.icon-btn.ok { color: var(--green); }\n\n.pill {\n  display: inline-flex; align-items: center; gap: 0.32rem;\n  padding: 0.18rem 0.65rem; border-radius: 999px; border: none; cursor: pointer;\n  font: inherit; font-size: 0.72rem; font-weight: 500;\n  background: var(--primary-soft); color: var(--primary);\n  transition: filter 120ms ease;\n}\n.pill:hover { filter: brightness(1.12); }\n.pill.warn { background: var(--destructive-soft); color: var(--destructive); }\n.pill svg { font-size: 0.8rem; }\n\n/* --- chrome --- */\n.topbar {\n  position: sticky; top: 0; z-index: 5;\n  display: flex; justify-content: space-between; align-items: center;\n  padding: 0.5rem 1.1rem; background: var(--surface);\n  border-bottom: 1px solid var(--border);\n}\n.brand { display: flex; align-items: center; gap: 0.7rem; min-width: 0; }\n.logo { display: inline-flex; color: var(--primary); }\n.logo svg { width: 1.5rem; height: auto; }\n.brand .logo { margin-right: -0.15rem; }\n.settings-brand { color: var(--primary); margin-bottom: 0.6rem; }\n.settings-brand svg { width: 3.2rem; height: auto; }\n.wordmark { font-weight: 700; font-size: 1.02rem; letter-spacing: -0.02em; }\n.wordmark em { font-style: normal; color: var(--primary); }\n.brand-sep { width: 1px; height: 1.1rem; background: var(--border-strong); }\n.community {\n  display: inline-flex; align-items: center; gap: 0.4rem; min-width: 0;\n  font-size: 0.8rem; color: var(--muted-foreground);\n  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;\n}\n.community svg { color: var(--faint-foreground); font-size: 0.85rem; }\n.topbar-right { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }\n.user-chip {\n  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;\n  padding: 0.2rem 0.7rem; border-radius: 999px; font-size: 0.78rem; font-weight: 500;\n  background: var(--primary-soft); color: var(--primary);\n}\n@container (max-width: 32rem) {\n  .topbar { flex-wrap: wrap; gap: 0.5rem; }\n  .brand-sep, .community { display: none; }\n}\n\n/* --- board --- */\n.board { padding: 1.1rem; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.1rem; }\n.board-toolbar { display: flex; align-items: center; gap: 0.8rem; }\n.search {\n  position: relative; display: flex; align-items: center;\n  width: 100%; max-width: 22rem;\n}\n.search > svg {\n  position: absolute; left: 0.7rem; font-size: 0.9rem;\n  color: var(--faint-foreground); pointer-events: none;\n}\n.search input { padding-left: 2.1rem; padding-right: 2.1rem; }\n.search .icon-btn { position: absolute; right: 0.3rem; }\n.search kbd {\n  position: absolute; right: 0.55rem;\n  padding: 0.05rem 0.42rem; border-radius: 4px;\n  border: 1px solid var(--border); border-bottom-width: 2px;\n  background: var(--well); color: var(--faint-foreground);\n  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.72rem;\n  pointer-events: none;\n}\n.search:focus-within kbd { display: none; }\n.lane {\n  background: var(--surface); border: 1px solid var(--border);\n  border-radius: var(--radius); overflow: hidden;\n}\n.lane-head {\n  display: flex; justify-content: space-between; align-items: center; gap: 1rem;\n  padding: 0.65rem 0.95rem 0.6rem; border-bottom: 1px solid var(--border);\n}\n.lane-info { min-width: 0; }\n.lane-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; }\n.lane-head > button { flex-shrink: 0; }\n.lane-name { font-size: 0.95rem; font-weight: 600; letter-spacing: -0.01em; }\n.lane-actions { display: flex; align-items: center; gap: 0.15rem; margin-left: 0.35rem; }\n.lane-desc {\n  margin-top: 0.05rem; font-size: 0.78rem; color: var(--muted-foreground);\n  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;\n}\nbutton.sm { padding: 0.32rem 0.75rem; font-size: 0.78rem; display: inline-flex; align-items: center; gap: 0.35rem; }\nbutton.sm svg { font-size: 0.8rem; }\n\n.columns {\n  display: grid; grid-template-columns: repeat(6, minmax(8rem, 1fr));\n  gap: 0.55rem; padding: 0.65rem; overflow-x: auto;\n}\n.column {\n  background: var(--well); border-radius: calc(var(--radius) - 2px);\n  padding: 0.45rem; min-height: 7.5rem; display: flex; flex-direction: column;\n}\n.column-head {\n  display: flex; justify-content: space-between; align-items: center; gap: 0.25rem;\n  padding: 0 0.3rem 0.45rem;\n  font-size: 0.68rem; font-weight: 600; text-transform: uppercase;\n  letter-spacing: 0.05em; color: var(--muted-foreground);\n}\n.column-head .count { color: var(--faint-foreground); font-weight: 500; font-variant-numeric: tabular-nums; }\n.dot {\n  display: inline-block; width: 0.5rem; height: 0.5rem; border-radius: 999px;\n  margin-right: 0.35rem; vertical-align: 1px; background: var(--overlay);\n}\n.dot-triage { background: var(--yellow); }\n.dot-in_progress { background: var(--blue); }\n.dot-in_review { background: var(--primary); }\n.dot-done { background: var(--green); }\n\n.cell {\n  display: grid; gap: 0.45rem; align-content: start; flex: 1;\n  border-radius: calc(var(--radius) - 4px); padding: 0.1rem;\n  transition: background 120ms ease, box-shadow 120ms ease;\n}\n.cell.drop-over {\n  background: var(--primary-soft);\n  box-shadow: inset 0 0 0 2px var(--primary);\n}\n\n.card {\n  background: var(--card); border: 1px solid var(--border);\n  border-radius: calc(var(--radius) - 3px); padding: 0.55rem 0.65rem;\n  cursor: grab; font-size: 0.85rem; box-shadow: var(--shadow-card);\n  transition: box-shadow 130ms ease, transform 130ms ease, border-color 130ms ease;\n}\n.card:hover {\n  border-color: var(--border-strong); box-shadow: var(--shadow-card-hover);\n  transform: translateY(-1px);\n}\n.card:active { cursor: grabbing; }\n.card-title { font-weight: 500; line-height: 1.35; }\n.card-meta { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.4rem; align-items: center; }\n.card-meta:empty { display: none; }\n.badge {\n  display: inline-flex; align-items: center; gap: 0.28rem;\n  padding: 0.1rem 0.45rem; border-radius: 5px; font-size: 0.7rem;\n  background: var(--well); color: var(--muted-foreground); text-decoration: none;\n}\n.badge svg { font-size: 0.78rem; }\n.badge.blocked { background: var(--destructive-soft); color: var(--destructive); font-weight: 600; }\n.badge.assignee { background: var(--primary-soft); color: var(--primary); font-weight: 500; margin-left: auto; }\n.card-meta .icon-btn.sm { color: var(--faint-foreground); }\n.card-meta .icon-btn.sm:hover { color: var(--primary); }\n.inline-link { display: flex; align-items: center; gap: 0.45rem; font-size: 0.85rem; color: var(--muted-foreground); }\n.agent-name { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--foreground); }\n.agent-name svg { color: var(--primary); }\n\n.first-lane { justify-self: center; }\n.lane-notice {\n  display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;\n  background: var(--primary-soft); padding: 0.65rem 1rem; border-radius: var(--radius);\n}\n.new-lane {\n  justify-self: start; background: transparent; color: var(--muted-foreground);\n  border: 1.5px dashed var(--border-strong);\n}\n.new-lane:hover:not(:disabled) { color: var(--primary); border-color: var(--primary); background: var(--primary-soft); filter: none; }\n\n/* --- modals --- */\n.overlay {\n  position: fixed; inset: 0; background: hsl(232 23% 8% / 0.45);\n  backdrop-filter: blur(2px);\n  display: flex; align-items: center; justify-content: center;\n  padding: 0.75rem; container-type: size; z-index: 10;\n}\n.modal {\n  --modal-padding: 1.5rem;\n  --modal-gap: 0.8rem;\n  background: var(--surface); border: 1px solid var(--border);\n  border-radius: var(--radius);\n  width: 100%; max-width: 34rem; max-height: 100%; min-width: 0;\n  display: flex; flex-direction: column; overflow: hidden;\n  box-shadow: var(--shadow-modal);\n  animation: modal-in 140ms ease;\n}\n.modal-content {\n  display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--modal-gap);\n  padding: var(--modal-padding); overflow-y: auto; overscroll-behavior: contain;\n}\n.modal-content:not(:last-child) { padding-bottom: 0.25rem; }\n.modal > .error {\n  flex: none; max-height: 25cqh; overflow-y: auto;\n  margin: var(--modal-gap) var(--modal-padding) 0;\n}\n.modal > .error:last-child { margin-bottom: var(--modal-padding); }\n@container (max-height: 28rem) or (max-width: 26rem) {\n  .modal { --modal-padding: 1rem; --modal-gap: 0.6rem; }\n}\n@container (max-height: 24rem) {\n  .modal textarea { height: 6rem; }\n}\n@keyframes modal-in {\n  from { opacity: 0; transform: translateY(6px) scale(0.99); }\n  to { opacity: 1; transform: none; }\n}\n.modal h2 { font-size: 1.1rem; letter-spacing: -0.01em; }\n.modal-head { display: flex; justify-content: space-between; align-items: start; gap: 1rem; }\n.modal-head button { flex-shrink: 0; }\n.modal .body {\n  background: var(--well); border-radius: calc(var(--radius) - 3px); padding: 0.75rem;\n  font-size: 0.85rem; white-space: pre-wrap; font-family: inherit;\n  max-height: 16rem; overflow-y: auto;\n}\n.row { display: flex; gap: 0.6rem; align-items: end; }\n.row label { flex: 1; min-width: 0; display: grid; gap: 0.3rem; font-size: 0.78rem; color: var(--muted-foreground); font-weight: 500; }\n.check { display: flex; gap: 0.5rem; align-items: center; font-size: 0.85rem; color: var(--muted-foreground); }\n.check input { width: auto; accent-color: var(--primary); }\n/* keep fieldset in normal flow — display:grid collapses the legend to\n   min-content width and it wraps word-by-word */\nfieldset {\n  border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px);\n  padding: 0.55rem 0.85rem 0.75rem; min-width: 0;\n}\nfieldset > * + * { margin-top: 0.5rem; }\nlegend {\n  font-size: 0.78rem; color: var(--muted-foreground); font-weight: 500;\n  padding: 0 0.35rem; max-width: 100%;\n}\n.actions {\n  flex: none; display: flex; justify-content: flex-end; gap: 0.6rem;\n  padding: var(--modal-gap) var(--modal-padding) var(--modal-padding);\n}\n\n/* --- demo mode --- */\n.demo-pill { background: var(--yellow); color: var(--background); cursor: help; }\n.demo-invite { margin-top: 1.2rem; text-align: center; }\n.ghost-link {\n  font-size: 0.82rem; color: var(--muted-foreground); text-decoration: none;\n  border: 1px solid var(--border); border-radius: calc(var(--radius) - 3px);\n  padding: 0.32rem 0.75rem;\n}\n.ghost-link:hover { color: var(--primary); border-color: var(--border-strong); }\n.thread { display: grid; gap: 0.55rem; }\n.msg {\n  background: var(--well); border-radius: calc(var(--radius) - 3px);\n  padding: 0.6rem 0.75rem; font-size: 0.86rem; max-width: 92%;\n}\n.msg.me { background: var(--primary-soft); justify-self: end; }\n.msg .who {\n  display: flex; align-items: center; gap: 0.35rem; margin-bottom: 0.2rem;\n  font-size: 0.72rem; font-weight: 600; color: var(--muted-foreground);\n}\n.msg .who svg { color: var(--primary); }\n.explain {\n  border-left: 3px solid var(--primary); background: var(--primary-soft);\n  border-radius: 0 calc(var(--radius) - 3px) calc(var(--radius) - 3px) 0;\n  padding: 0.7rem 0.85rem; font-size: 0.84rem; color: var(--foreground);\n}\n.explain code { font-size: 0.78rem; }\n}"),
+        React.createElement("div", { className: "buzzboard-scroll" },
+          React.createElement(BoardPage.default, { desktop })
+        )
       );
     }
   });
